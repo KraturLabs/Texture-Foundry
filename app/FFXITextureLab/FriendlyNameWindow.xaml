@@ -1,0 +1,31 @@
+<Window x:Class="FFXITextureLab.FriendlyNameWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FFXITextureLab"
+        Title="Name this game" Width="580" SizeToContent="Height" MaxHeight="640" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" Background="{StaticResource PaperBrush}"
+        ShowInTaskbar="False" local:NativeWindowTheme.UsePrimaryCaption="True">
+    <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Border Style="{StaticResource FoundryDialogHeader}">
+            <StackPanel>
+                <TextBlock Text="Name this game" Style="{StaticResource FoundryDialogHeaderTitle}"/>
+            </StackPanel>
+        </Border>
+        <Grid Grid.Row="1" Margin="28,16,28,20">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <StackPanel>
+                <TextBlock Text="Choose a name you'll recognize" Style="{StaticResource FoundryDialogBodyTitle}"/>
+                <TextBlock Text="Choose a short, familiar name so you can recognize this game installation at a glance."
+                           Style="{StaticResource FoundryDialogLead}" Margin="0,0,0,13"/>
+                <TextBlock Text="GAME NAME" Style="{StaticResource EyebrowText}" Margin="0,0,0,6"/>
+                <TextBox x:Name="FriendlyNameTextBox" MaxLength="80" MinHeight="42"/>
+            </StackPanel>
+            <WrapPanel Grid.Row="1" HorizontalAlignment="Right" Margin="0,14,0,0" ItemHeight="39">
+                <Button Content="Cancel" IsCancel="True" Style="{StaticResource SecondaryButton}" Click="CancelButton_Click"/>
+                <Button Content="Save name" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"
+                        Click="SaveButton_Click" IsDefault="True"/>
+            </WrapPanel>
+        </Grid>
+    </Grid>
+</Window>

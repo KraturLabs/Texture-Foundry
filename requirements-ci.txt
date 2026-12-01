@@ -1,0 +1,4 @@
+# Lightweight Windows CI dependencies. Every pin must match requirements.txt.
+Pillow==12.3.0
+numpy==2.5.2
+pytest==8.3.5

@@ -1,0 +1,35 @@
+<Window x:Class="FFXITextureLab.LauncherChoiceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FFXITextureLab"
+        Title="Choose a launcher" Width="620" SizeToContent="Height" MaxHeight="680" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" Background="{StaticResource PaperBrush}"
+        ShowInTaskbar="False" local:NativeWindowTheme.UsePrimaryCaption="True">
+    <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Border Style="{StaticResource FoundryDialogHeader}">
+            <StackPanel>
+                <TextBlock Text="Choose a launcher" Style="{StaticResource FoundryDialogHeaderTitle}"/>
+            </StackPanel>
+        </Border>
+        <Grid Grid.Row="1" Margin="28,20,28,22">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <StackPanel>
+                <TextBlock Text="How do you launch this game?" Style="{StaticResource FoundryDialogBodyTitle}"/>
+                <TextBlock Text="Texture Foundry will try to find the matching FFXI files. You can add another launcher from the game card later."
+                           Style="{StaticResource FoundryDialogLead}" Margin="0,0,0,18"/>
+                <UniformGrid x:Name="LauncherOptionsGrid" Columns="3">
+                    <Button Content="Ashita" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch"
+                            Margin="0,0,5,0" Click="AshitaButton_Click"/>
+                    <Button x:Name="WindowerButton" Content="Windower" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch"
+                            Margin="5,0" Click="WindowerButton_Click"/>
+                    <Button x:Name="SkipButton" Content="Skip launcher" Style="{StaticResource SecondaryButton}"
+                            HorizontalAlignment="Stretch" Margin="5,0,0,0" Click="SkipButton_Click"/>
+                </UniformGrid>
+            </StackPanel>
+            <WrapPanel Grid.Row="1" HorizontalAlignment="Right" Margin="0,18,0,0">
+                <Button Content="Cancel" IsCancel="True" Style="{StaticResource SecondaryButton}" Click="CancelButton_Click"/>
+            </WrapPanel>
+        </Grid>
+    </Grid>
+</Window>

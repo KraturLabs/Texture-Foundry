@@ -1,0 +1,47 @@
+"""Developer override; normal and auto processing always use CUDA. Vulkan and DirectML
+remain explicit developer-only selections and never act as a fallback."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+
+BACKENDS = ("auto", "cuda", "directml", "vulkan")
+
+
+def read_settings(root: Path, backend: str = "auto") -> tuple[str, int]:
+    path = root / "config" / "inference.local.json"
+    settings = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if not isinstance(settings, dict):
+        raise ValueError(f"Invalid inference settings: {path}")
+    requested = os.environ.get(
+        "FFXI_TEXTURE_FOUNDRY_GPU_BACKEND",
+        settings.get("backend", "auto") if backend == "auto" else backend,
+    )
+    if not isinstance(requested, str) or requested.strip().lower() not in BACKENDS:
+        raise ValueError(f"Unknown GPU backend {requested!r}; choose {', '.join(BACKENDS)}.")
+    device = int(os.environ.get("FFXI_TEXTURE_FOUNDRY_VULKAN_DEVICE_ID", settings.get("vulkan_device_id", 0)))
+    if device < 0:
+        raise ValueError("Vulkan device ID must be nonnegative.")
+    requested = requested.strip().lower()
+    return ("cuda" if requested == "auto" else requested), device
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Persist a development inference backend; restart the app after changing it.")
+    parser.add_argument("backend", choices=BACKENDS)
+    parser.add_argument("--vulkan-device-id", type=int, default=0)
+    args = parser.parse_args()
+    if args.vulkan_device_id < 0:
+        parser.error("device ID must be nonnegative")
+    root = Path(__file__).resolve().parents[2]
+    path = root / "config" / "inference.local.json"
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"backend": args.backend, "vulkan_device_id": args.vulkan_device_id}, indent=2) + "\n")
+    temporary.replace(path)
+    print(f"Selected {args.backend}; restart Texture Foundry. Settings: {path}")
+
+
+if __name__ == "__main__":
+    main()

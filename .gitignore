@@ -1,0 +1,73 @@
+# Python environments and caches
+.venv/
+.cache/
+**/__pycache__/
+*.egg-info/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
+TestResults/
+*.trx
+
+# Downloaded model weights. Keep only the placement guide.
+models/*
+!models/README.md
+!models/DIRECTML_MODEL_NOTICES.md
+!models/MODEL_NOTICES.md
+!models/HDCUBE3_LICENSE.txt
+!models/PBRFUSION4_NOTICE.md
+*.safetensors
+*.pth
+*.pt
+*.ckpt
+*.onnx
+
+# Generated jobs, textures, DATs, packs, catalogs, logs, and galleries
+work/
+outputs/
+*.DAT
+*.dat
+*.dds
+
+# Local research/reference material; never publish or redistribute it
+ffxi-hd/
+
+# Downloaded third-party tools. Keep only the placement guide.
+tools/*
+!tools/README.md
+
+# .NET and Visual Studio build/user state
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Archives and compiled binaries do not belong in this source-only repository
+*.exe
+*.dll
+*.pdb
+*.zip
+*.7z
+*.tar
+*.gz
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Editor and Windows metadata
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

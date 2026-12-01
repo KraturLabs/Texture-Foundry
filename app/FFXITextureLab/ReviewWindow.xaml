@@ -1,0 +1,262 @@
+<Window x:Class="FFXITextureLab.ReviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Texture Review — Texture Foundry"
+        Width="1416" Height="948" MinWidth="920" MinHeight="650"
+        WindowStartupLocation="CenterOwner" Background="{StaticResource PaperBrush}"
+        UseLayoutRounding="True">
+    <Window.Resources>
+        <Style x:Key="ReviewTextureItem" TargetType="ListBoxItem" BasedOn="{StaticResource SquareListItem}">
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="ComparisonReviewTextureItem" TargetType="ListBoxItem" BasedOn="{StaticResource SquareListItem}">
+            <Setter Property="Padding" Value="8,7"/>
+            <Setter Property="Margin" Value="0,0,0,5"/>
+        </Style>
+        <Style x:Key="ReviewItemMetaText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="9"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Border x:Name="ComparisonUtilityHeader" Grid.Row="0" Visibility="Collapsed"
+                Background="{StaticResource InkBrush}" Padding="24,12"
+                AutomationProperties.Name="Texture Foundry">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Image Source="Assets/TextureLabIcon.png" Width="32" Height="32"/>
+                <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="FFXI" Foreground="{StaticResource GoldBrush}"
+                               FontSize="8" FontWeight="SemiBold"/>
+                    <TextBlock Text="Texture Foundry" Foreground="{StaticResource WhiteBrush}"
+                               FontFamily="Georgia" FontSize="17" Margin="0,-1,0,0"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="ReviewHero" Grid.Row="1" Style="{StaticResource AppPageHero}" Padding="28,18,24,17">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="HeroEyebrowText" Text="TEXTURE COMPARISON" Style="{StaticResource EyebrowText}"/>
+                    <TextBlock x:Name="ReviewHeroTitleText" Style="{StaticResource DisplayHeading}" FontSize="34" Margin="0,4,0,5">
+                        <Run Text="Study the restoration. "/>
+                        <Run Text="Keep what feels right." FontStyle="Italic" Foreground="{StaticResource TealBrush}"/>
+                    </TextBlock>
+                    <TextBlock x:Name="ComparisonHeroTitleText" Text="Compare texture options."
+                               Style="{StaticResource DisplayHeading}" FontSize="34" Margin="0,0,0,5"
+                               Visibility="Collapsed"/>
+                    <TextBlock x:Name="HeroLeadText" Text="Drag across the image to compare both finishes. Zoom in when the smallest details matter."
+                               Style="{StaticResource EditorialPageLead}" FontSize="14" LineHeight="21"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="2" Margin="24,18,24,24">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="286" />
+                <ColumnDefinition Width="22" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Style="{StaticResource AppPaperCard}" Padding="0">
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <Border x:Name="TextureIndexHeaderBorder" Background="{StaticResource InkSoftBrush}" BorderBrush="{StaticResource GoldBrush}"
+                            BorderThickness="0,0,0,2" Padding="17,13">
+                        <StackPanel>
+                            <TextBlock x:Name="TextureIndexEyebrowText" Text="TEXTURE INDEX" Style="{StaticResource EyebrowText}" Foreground="{StaticResource GoldBrush}"/>
+                            <TextBlock x:Name="TextureIndexTitleText" Text="Textures" FontFamily="Georgia" FontSize="23" Foreground="{StaticResource WhiteBrush}" Margin="0,3,0,2"/>
+                            <TextBlock x:Name="TextureCountText" Foreground="{StaticResource SidebarMutedBrush}" FontSize="11"/>
+                        </StackPanel>
+                    </Border>
+                    <Grid Grid.Row="1" Margin="14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <ListBox x:Name="TextureList" Grid.Row="0" BorderThickness="0" Background="Transparent"
+                                 ItemContainerStyle="{StaticResource ReviewTextureItem}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 SelectionChanged="TextureList_SelectionChanged" HorizontalContentAlignment="Stretch">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="4,5">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                        <CheckBox IsChecked="{Binding Included, Mode=TwoWay}" Height="18" Visibility="{Binding InclusionVisibility}"
+                                                  VerticalAlignment="Center" ToolTip="Include this texture in the pack" />
+                                        <StackPanel Grid.Column="1" IsHitTestVisible="False">
+                                            <TextBlock Text="{Binding DisplayName}" FontFamily="Georgia" FontSize="13" />
+                                            <TextBlock Text="{Binding SourceAndBlockLabel}" Style="{StaticResource ReviewItemMetaText}" Foreground="{StaticResource MutedTextBrush}" FontWeight="Normal" />
+                                            <TextBlock Text="{Binding PolicyProvenanceLabel}" Style="{StaticResource ReviewItemMetaText}" Foreground="{StaticResource TealBrush}" />
+                                            <TextBlock Text="{Binding ClassificationChoiceLabel}" Style="{StaticResource ReviewItemMetaText}" Foreground="{StaticResource GoldTextBrush}" />
+                                            <TextBlock Text="{Binding ChoiceLabel}" FontWeight="SemiBold" FontSize="9">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{StaticResource GoldTextBrush}"/>
+                                                        <Style.Triggers>
+                                                            <Trigger Property="Text" Value="">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                            </Trigger>
+                                                            <DataTrigger Binding="{Binding IsFourXLimited}" Value="True">
+                                                                <Setter Property="Foreground" Value="{StaticResource DangerBrush}"/>
+                                                                <Setter Property="FontWeight" Value="Bold"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <StackPanel x:Name="ApprovalControlsPanel" Grid.Row="1" Margin="0,12,0,0">
+                            <Button Content="Include all" Style="{StaticResource SecondaryButton}" Click="IncludeAllButton_Click" />
+                            <Button Content="Save individual choices" Style="{StaticResource PrimaryButton}"
+                                    Margin="0,8,0,0" Click="SaveApprovalButton_Click" />
+                            <TextBlock x:Name="DecisionStatusText" Foreground="{StaticResource MutedTextBrush}"
+                                       FontSize="11" TextWrapping="Wrap" Margin="0,8,0,0" />
+                        </StackPanel>
+                        <StackPanel x:Name="SpotCheckControlsPanel" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed">
+                            <TextBlock x:Name="SpotCheckHelpText" Text="See a bad result? Keep that texture original; the rest of the project can still use the enhancement."
+                                       Foreground="{StaticResource MutedTextBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,9"/>
+                            <Button x:Name="KeepOriginalButton" Content="Keep original for this texture" Style="{StaticResource SecondaryButton}" Click="KeepOriginalButton_Click"/>
+                            <TextBlock x:Name="ReviewChoiceStatusText" Foreground="{StaticResource MutedTextBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                            <Button x:Name="DoneSpotCheckButton" Content="Done spot-checking" Style="{StaticResource PrimaryButton}" Margin="0,9,0,0" Click="CloseSpotCheckButton_Click"/>
+                        </StackPanel>
+                        <StackPanel x:Name="SurfaceClassificationPanel" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed">
+                            <TextBlock Text="CREATIVE LAB LABEL" Style="{StaticResource EyebrowText}"/>
+                            <TextBlock Text="What kind of surface is this? Labels are reference data only and cannot change a pack."
+                                       Foreground="{StaticResource MutedTextBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,5,0,8"/>
+                            <UniformGrid Columns="2">
+                                <Button Content="Dirt / ground" Tag="DirtGround" Style="{StaticResource SecondaryButton}" Margin="0,0,4,5" Click="ClassifySurfaceButton_Click"/>
+                                <Button Content="Stone / brick" Tag="StoneBrick" Style="{StaticResource SecondaryButton}" Margin="4,0,0,5" Click="ClassifySurfaceButton_Click"/>
+                                <Button Content="Wood" Tag="Wood" Style="{StaticResource SecondaryButton}" Margin="0,0,4,5" Click="ClassifySurfaceButton_Click"/>
+                                <Button Content="Other surface" Tag="OtherSurface" Style="{StaticResource SecondaryButton}" Margin="4,0,0,5" Click="ClassifySurfaceButton_Click"/>
+                                <Button Content="Not a surface" Tag="NotSurface" Style="{StaticResource SecondaryButton}" Margin="0,0,4,0" Click="ClassifySurfaceButton_Click"/>
+                                <Button Content="Not sure" Tag="Unsure" Style="{StaticResource SecondaryButton}" Margin="4,0,0,0" Click="ClassifySurfaceButton_Click"/>
+                            </UniformGrid>
+                            <TextBlock Text="OPTIONAL NOTE" Style="{StaticResource EyebrowText}" Margin="0,9,0,0"/>
+                            <TextBox x:Name="SurfaceNoteTextBox" AcceptsReturn="True" Height="48" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Margin="0,5,0,0"/>
+                            <TextBlock x:Name="SurfaceClassificationStatusText" Foreground="{StaticResource MutedTextBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                            <Button Content="Done classifying" Style="{StaticResource PrimaryButton}" Margin="0,9,0,0" Click="CloseSpotCheckButton_Click"/>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock x:Name="CurrentTextureEyebrowText" Text="CURRENT TEXTURE" Style="{StaticResource EyebrowText}"/>
+                        <TextBlock x:Name="TextureTitleText" Text="Select a texture"
+                                   Style="{StaticResource DisplayHeading}" FontSize="27" Margin="0,4,0,0" />
+                        <TextBlock x:Name="TextureDetailText" Foreground="{StaticResource MutedTextBrush}"
+                                   FontSize="12" Margin="0,4,0,0" />
+                        <TextBlock x:Name="TextureLimitWarningText" Text="LIMITED TO 2X — A 4x block cannot fit in FFXI's DAT format."
+                                   Foreground="{StaticResource DangerBrush}" FontWeight="SemiBold"
+                                   FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
+                    </StackPanel>
+                    <CheckBox x:Name="TiledCheckBox" Grid.Column="1" Content="Tiled view"
+                              VerticalAlignment="Center" Checked="DisplayOptionChanged" Unchecked="DisplayOptionChanged" />
+                </Grid>
+
+                <Border x:Name="FormatLimitNoticeBorder" Grid.Row="1" Background="{StaticResource DangerPaleBrush}" BorderBrush="{StaticResource DangerBrush}"
+                        BorderThickness="1" Padding="12,9" Margin="0,14,0,0" Visibility="Collapsed">
+                    <TextBlock x:Name="FormatLimitNoticeText" Foreground="{StaticResource DangerBrush}"
+                               FontWeight="SemiBold" FontSize="11" TextWrapping="Wrap" />
+                </Border>
+
+                <Border x:Name="ComparisonToolbarBorder" Grid.Row="2" Style="{StaticResource AppPaperCard}" Padding="13,11" Margin="0,14,0,13">
+                    <WrapPanel>
+                        <TextBlock x:Name="ComparisonToolbarEyebrowText" Text="COMPARE" Style="{StaticResource EyebrowText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <ComboBox x:Name="ComparisonComboBox" Width="220" SelectedIndex="0" SelectionChanged="DisplayOptionChanged">
+                            <ComboBoxItem x:Name="OriginalVs2xItem" Content="Original vs 2x" Tag="original-2x" />
+                            <ComboBoxItem x:Name="OriginalVs3xItem" Content="Original vs 3x" Tag="original-3x" />
+                            <ComboBoxItem x:Name="OriginalVs4xSinglePassItem" Content="Original vs 4x" Tag="original-4x-single" Visibility="Collapsed" />
+                            <ComboBoxItem x:Name="OriginalVs4xItem" Content="Original vs 4x Double" Tag="original-4x" Visibility="Collapsed" />
+                            <ComboBoxItem x:Name="FourXVsFourXDoublePassItem" Content="4x vs 4x Double" Tag="4x-single-4x-double" Visibility="Collapsed" />
+                            <ComboBoxItem x:Name="TwoXVs3xItem" Content="2x vs 3x" Tag="2x-3x" />
+                            <ComboBoxItem x:Name="ThreeXVs4xItem" Content="3x vs 4x Double" Tag="3x-4x" Visibility="Collapsed" />
+                            <ComboBoxItem x:Name="TwoXVs4xItem" Content="2x vs 4x Double" Tag="2x-4x" Visibility="Collapsed" />
+                        </ComboBox>
+                        <TextBlock x:Name="ColorToolbarEyebrowText" Text="COLOR" Style="{StaticResource EyebrowText}"
+                                   VerticalAlignment="Center" Margin="18,0,8,0" Visibility="Collapsed" />
+                        <CheckBox x:Name="ColorPopCheckBox" Content="Enhanced Color" Margin="18,0,0,0" VerticalAlignment="Center"
+                                  Checked="DisplayOptionChanged" Unchecked="DisplayOptionChanged" />
+                        <TextBlock x:Name="ZoomToolbarEyebrowText" Text="VIEW ZOOM" Style="{StaticResource EyebrowText}" VerticalAlignment="Center" Margin="24,0,8,0" />
+                        <ComboBox x:Name="ZoomComboBox" Width="118" SelectedIndex="0"
+                                  SelectionChanged="ZoomComboBox_SelectionChanged" ToolTip="Zoom relative to the fitted default view">
+                            <ComboBoxItem Content="Fit" Tag="1" />
+                            <ComboBoxItem Content="2× closer" Tag="2" />
+                            <ComboBoxItem Content="4× closer" Tag="4" />
+                            <ComboBoxItem Content="8× closer" Tag="8" />
+                        </ComboBox>
+                    </WrapPanel>
+                </Border>
+
+                <Border x:Name="ViewerBorder" Grid.Row="3" Background="{StaticResource ReviewViewerBrush}"
+                        BorderBrush="{StaticResource TooltipBorderBrush}" BorderThickness="1" SizeChanged="ViewerBorder_SizeChanged">
+                    <Grid x:Name="ViewerGrid" ClipToBounds="True" MaxHeight="528">
+                        <ScrollViewer x:Name="ViewerScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                            <Grid x:Name="TextureSurface" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  ClipToBounds="True" Cursor="SizeWE"
+                                  MouseLeftButtonDown="TextureSurface_MouseLeftButtonDown"
+                                  MouseMove="TextureSurface_MouseMove"
+                                  MouseLeftButtonUp="TextureSurface_MouseLeftButtonUp"
+                                  LostMouseCapture="TextureSurface_LostMouseCapture"
+                                  ToolTip="Click and drag across the texture to compare">
+                                <Image x:Name="RightSingleImage" Stretch="Fill" Panel.ZIndex="1"
+                                       RenderOptions.BitmapScalingMode="HighQuality" />
+                                <UniformGrid x:Name="RightTileGrid" Rows="3" Columns="3"
+                                             Visibility="Collapsed" Panel.ZIndex="1" />
+                                <Grid x:Name="OriginalClipHost" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                      ClipToBounds="True" Panel.ZIndex="2">
+                                    <Image x:Name="LeftSingleImage" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"
+                                           HorizontalAlignment="Left" VerticalAlignment="Top"
+                                           Width="{Binding ActualWidth, ElementName=TextureSurface}"
+                                           Height="{Binding ActualHeight, ElementName=TextureSurface}" />
+                                    <UniformGrid x:Name="LeftTileGrid" Rows="3" Columns="3" Visibility="Collapsed"
+                                                 HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                 Width="{Binding ActualWidth, ElementName=TextureSurface}"
+                                                 Height="{Binding ActualHeight, ElementName=TextureSurface}" />
+                                </Grid>
+                                <Border x:Name="WipeLine" Width="2" Background="{StaticResource WhiteBrush}"
+                                        HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                        IsHitTestVisible="False" Panel.ZIndex="3" />
+                                <TextBlock x:Name="LeftLabelText" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                           Margin="12" Padding="8,5" Background="{StaticResource ReviewOverlayBrush}" Foreground="{StaticResource WhiteBrush}"
+                                           FontWeight="SemiBold" FontSize="11" IsHitTestVisible="False" Panel.ZIndex="4" />
+                                <TextBlock x:Name="RightLabelText" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                           Margin="12" Padding="8,5" Background="{StaticResource ReviewOverlayBrush}" Foreground="{StaticResource WhiteBrush}"
+                                           FontWeight="SemiBold" FontSize="11" IsHitTestVisible="False" Panel.ZIndex="4" />
+                            </Grid>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="app/FFXITextureLab.Core/FFXITextureLab.Core.csproj" />
+  <Project Path="app/FFXITextureLab.Core.Tests/FFXITextureLab.Core.Tests.csproj" />
+  <Project Path="app/FFXITextureLab.Cli/FFXITextureLab.Cli.csproj" />
+  <Project Path="app/FFXITextureLab.SmokeTests/FFXITextureLab.SmokeTests.csproj" />
+  <Project Path="app/FFXITextureLab/FFXITextureLab.csproj" />
+</Solution>

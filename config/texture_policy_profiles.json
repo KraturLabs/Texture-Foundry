@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "profile_set_id": "ffxi-empirical-all-textures",
+  "profile_set_version": 3,
+  "profiles": [
+    {
+      "id": "faithful-zone-material",
+      "version": 2,
+      "label": "Broad empirical restoration",
+      "action": "enhance",
+      "creative_enabled": false,
+      "asset_classes": [
+        "animated-environment",
+        "effects-particles",
+        "interface-map",
+        "reflection-map",
+        "unclassified",
+        "water-sky-weather",
+        "zone-material"
+      ]
+    },
+    {
+      "id": "native-layout-protected",
+      "version": 1,
+      "label": "Keep original - native layout",
+      "action": "keep-original",
+      "creative_enabled": false,
+      "asset_classes": [
+        "animated-environment",
+        "effects-particles",
+        "interface-map",
+        "reflection-map",
+        "unclassified",
+        "water-sky-weather"
+      ]
+    },
+    {
+      "id": "unsupported-processing",
+      "version": 2,
+      "label": "Keep original - codec limitation",
+      "action": "unsupported",
+      "creative_enabled": false,
+      "asset_classes": [
+        "animated-environment",
+        "effects-particles",
+        "interface-map",
+        "reflection-map",
+        "unclassified",
+        "water-sky-weather",
+        "zone-material"
+      ]
+    }
+  ]
+}

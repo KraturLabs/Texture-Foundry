@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "samples": [
+    { "path": "ROM/27/87.DAT", "block": 5, "textureName": "tim hm_hed11", "category": "Character face", "label": "Hume male face" },
+    { "path": "ROM/37/36.DAT", "block": 5, "textureName": "tim em_h81_1", "category": "Character face", "label": "Elvaan male face" },
+    { "path": "ROM/56/111.DAT", "block": 2, "textureName": "tim gl_ba1_1", "category": "Character body", "label": "Galka skin and clothing" },
+    { "path": "ROM/96/110.DAT", "block": 1, "textureName": "tim gl_mh1_1", "category": "Armor / equipment", "label": "Galka Chaos head armor" },
+    { "path": "ROM4/2/54.DAT", "block": 3, "textureName": "tim 2hs_8", "category": "Weapon", "label": "Algol metal and edges" },
+    { "path": "ROM/131/4.DAT", "block": 53, "textureName": "tim gob00", "category": "Monster", "label": "Goblin body atlas" },
+    { "path": "ROM/1/35.DAT", "block": 22, "textureName": "model s_renga", "category": "Stone", "label": "Bastok brickwork" },
+    { "path": "ROM/1/35.DAT", "block": 34, "textureName": "model s_wood", "category": "Wood", "label": "Bastok wooden boards" },
+    { "path": "ROM/1/35.DAT", "block": 9, "textureName": "model s_doors", "category": "Architecture", "label": "Bastok doors" },
+    { "path": "ROM/1/35.DAT", "block": 11, "textureName": "model s_flag", "category": "Cloth", "label": "Bastok flag" },
+    { "path": "ROM/1/35.DAT", "block": 31, "textureName": "model s_tent0", "category": "Low-resolution detail", "label": "Bastok tent, 64-pixel source" },
+    { "path": "ROM/1/35.DAT", "block": 985, "textureName": "clod clod_a01", "category": "Clouds", "label": "Bastok cloud layer" },
+    { "path": "ROM/1/30.DAT", "block": 382, "textureName": "thdr thunder1", "category": "Light / translucency", "label": "Ship lightning" },
+    { "path": "ROM/11/77.DAT", "block": 39, "textureName": "pfle pfle4", "category": "Effects / translucency", "label": "Flare fire ribbons" },
+    { "path": "ROM/118/23.DAT", "block": 47, "textureName": "ban_lightr", "category": "Light / translucency", "label": "Shining Ruby light arcs" },
+    { "path": "ROM9/3/98.DAT", "block": 19, "textureName": "chl_flowor_w08c", "category": "Vegetation", "label": "Ground flowers" },
+    { "path": "ROM9/2/62.DAT", "block": 4, "textureName": "tim glass", "category": "Transparency", "label": "Wine glass" },
+    { "path": "ROM5/8/43.DAT", "block": 3, "textureName": "tim ramp", "category": "Equipment / glow", "label": "Lantern atlas" }
+  ]
+}

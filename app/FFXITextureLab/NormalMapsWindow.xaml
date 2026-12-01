@@ -1,0 +1,76 @@
+<Window x:Class="FFXITextureLab.NormalMapsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FFXITextureLab"
+        Title="Normal Maps" Width="700" SizeToContent="Height" MaxHeight="860"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{StaticResource PaperBrush}" local:NativeWindowTheme.UsePrimaryCaption="True">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Border Style="{StaticResource FoundryDialogHeader}">
+            <TextBlock Text="Normal Maps (Experimental)" Style="{StaticResource FoundryDialogHeaderTitle}"/>
+        </Border>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="28,20,28,8">
+                <TextBlock Text="STORAGE" Style="{StaticResource EyebrowText}"/>
+                <Grid Margin="0,6,0,0">
+                    <TextBlock x:Name="StorageText" Text="Checking…" Foreground="{StaticResource InkBrush}"
+                               FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,140,0"/>
+                    <Button Content="Open folder" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right"
+                            Click="OpenFolderButton_Click"/>
+                </Grid>
+                <Grid x:Name="OlderPanel" Margin="0,8,0,0" Visibility="Collapsed">
+                    <TextBlock x:Name="OlderText" Foreground="{StaticResource GoldTextBrush}" FontSize="12"
+                               TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,140,0"/>
+                    <Button Content="Update them" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right"
+                            Click="UpdateButton_Click"/>
+                </Grid>
+
+                <TextBlock Text="TEXTURE SOURCES" Style="{StaticResource EyebrowText}" Margin="0,22,0,0"/>
+                <TextBlock Text="Normal maps are generated automatically for textures enhanced by Texture Foundry. You can also generate maps for these textures:"
+                           Foreground="{StaticResource InkBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <CheckBox x:Name="OverlaysCheckBox" Margin="0,10,0,0" Checked="SourceOption_Changed"
+                          Unchecked="SourceOption_Changed">
+                    <TextBlock Text="Other active XIPivot texture packs (e.g., NextHD)" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox x:Name="OriginalsCheckBox" Margin="0,8,0,0" Checked="SourceOption_Changed"
+                          Unchecked="SourceOption_Changed">
+                    <TextBlock Text="Original game textures not replaced by a texture pack" TextWrapping="Wrap"/>
+                </CheckBox>
+                <TextBlock Text="Additional texture folders" Foreground="{StaticResource InkBrush}" FontSize="12"
+                           FontWeight="SemiBold" Margin="0,14,0,0"/>
+                <TextBlock Text="Folders must follow the game's ROM directory structure."
+                           Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <StackPanel x:Name="FoldersPanel" Margin="0,4,0,0"/>
+                <Button Content="Add folder…" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
+                        Margin="0,6,0,0" Click="AddFolderButton_Click"/>
+
+                <TextBlock Text="XIRIS INTEGRATION" Style="{StaticResource EyebrowText}" Margin="0,22,0,0"/>
+                <TextBlock Text="Connect Texture Foundry to XIris to use generated normal maps for enhanced surface detail and lighting."
+                           Foreground="{StaticResource InkBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <TextBlock Text="Existing material folders are preserved with your permission and restored when disconnected."
+                           Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <StackPanel x:Name="XirisPanel" Margin="0,8,0,0"/>
+                <Button Content="Locate XIris…" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
+                        Margin="0,6,0,0" Click="ChooseXirisButton_Click"/>
+
+                <TextBlock Text="CLEANUP" Style="{StaticResource EyebrowText}" Margin="0,22,0,0"/>
+                <WrapPanel Margin="0,8,0,0">
+                    <Button Content="Remove unused maps" Style="{StaticResource SecondaryButton}"
+                            ToolTip="Deletes maps for textures that none of your packs, games or folders use any more."
+                            Click="RemoveUnusedButton_Click"/>
+                    <Button Content="Delete all normal maps" Style="{StaticResource DangerButton}" Margin="8,0,0,0"
+                            Click="DeleteAllButton_Click"/>
+                </WrapPanel>
+                <TextBlock x:Name="ActionText" Foreground="{StaticResource InkBrush}" FontSize="12" FontWeight="SemiBold"
+                           TextWrapping="Wrap" Margin="0,12,0,0"/>
+            </StackPanel>
+        </ScrollViewer>
+        <Button Grid.Row="2" Content="Close" IsCancel="True" Style="{StaticResource PrimaryButton}"
+                HorizontalAlignment="Right" Margin="28,8,28,20" Click="CloseButton_Click"/>
+    </Grid>
+</Window>

@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "entryModules": [
+    "__init__",
+    "app_worker",
+    "catalog_bootstrap",
+    "download_models",
+    "environment_check",
+    "extract_dat"
+  ],
+  "modules": [
+    "__init__.py",
+    "app_worker.py",
+    "approved_pack.py",
+    "catalog_bootstrap.py",
+    "catalog_collections.py",
+    "catalog_identity_index.py",
+    "color_pop.py",
+    "custom_models.py",
+    "dat_catalog.py",
+    "dat_reachability.py",
+    "dat_writer.py",
+    "download_models.py",
+    "eligibility.py",
+    "environment_check.py",
+    "extract_dat.py",
+    "gpu_capacity.py",
+    "gpu_workload.py",
+    "indexed_quantization.py",
+    "inference_settings.py",
+    "m2_pack.py",
+    "memory_bounded.py",
+    "model_recipes.py",
+    "ncnn_vulkan.py",
+    "normal_maps.py",
+    "policy_routing.py",
+    "texture_encode.py",
+    "texture_review_template.py",
+    "treatment_routing.py",
+    "upscale.py"
+  ]
+}

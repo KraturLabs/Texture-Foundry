@@ -1,0 +1,13 @@
+# PyTorch is installed separately from its official CUDA 13.0 package index.
+diffusers==0.39.0
+transformers==5.15.1
+accelerate==1.14.0
+safetensors==0.8.0
+huggingface_hub==1.28.0
+Pillow==12.3.0
+numpy==2.5.2
+onnxruntime-directml==1.24.4
+opencv-python==5.0.0.93
+spandrel==0.4.2
+spandrel-extra-arches==0.2.0
+pytest==8.3.5

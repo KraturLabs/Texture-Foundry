@@ -1,0 +1,318 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using FFXITextureLab.Core;
+using Microsoft.Win32;
+
+namespace FFXITextureLab;
+
+/// <summary>Normal map settings: storage, what gets maps, XIris set-up and clean-up. Changes to what gets maps
+/// start a normal-map run when the option is on; nothing outside Texture Foundry's folders changes unasked.</summary>
+public partial class NormalMapsWindow : Window
+{
+    private readonly LibraryWindow _owner;
+    private bool _loading;
+
+    public NormalMapsWindow(LibraryWindow owner)
+    {
+        InitializeComponent();
+        Owner = owner;
+        _owner = owner;
+        Loaded += async (_, _) => await RefreshAsync();
+    }
+
+    private FederatedLibrary Library => _owner.NormalMapLibrary;
+
+    private async Task RefreshAsync()
+    {
+        _loading = true;
+        OverlaysCheckBox.IsChecked = Library.NormalMapsIncludeOverlays;
+        OriginalsCheckBox.IsChecked = Library.NormalMapsIncludeOriginals;
+        _loading = false;
+        FoldersPanel.Children.Clear();
+        foreach (var folder in Library.NormalMapFolders)
+        {
+            FoldersPanel.Children.Add(Row(folder, null, "Remove", () => RemoveFolder(folder)));
+        }
+        if (FoldersPanel.Children.Count == 0)
+        {
+            FoldersPanel.Children.Add(Note("No folders added."));
+        }
+        XirisPanel.Children.Clear();
+        foreach (var install in Library.XirisInstalls())
+        {
+            var (state, action) = install.State switch
+            {
+                XirisLinkState.Ours => ("Connected.", "Disconnect"),
+                XirisLinkState.ThroughOther => ($"Connected through {install.Leads}.", null),
+                XirisLinkState.Theirs => ($"Not connected. It uses its own material folder ({install.Leads}).", "Connect"),
+                _ => ("Not connected.", "Connect"),
+            };
+            XirisPanel.Children.Add(Row(install.Folder, state, action, () => _ = XirisActionAsync(install)));
+        }
+        if (XirisPanel.Children.Count == 0)
+        {
+            XirisPanel.Children.Add(Note("XIris was not detected. Please select your XIris installation folder."));
+        }
+        await RefreshStorageAsync();
+    }
+
+    private async Task RefreshStorageAsync()
+    {
+        if (!Directory.Exists(Library.NormalMapRoot))
+        {
+            StorageText.Text = "No normal maps generated yet.";
+            OlderPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        try
+        {
+            var status = await _owner.NormalMapWorker.NormalMapStatusAsync(
+                Library.NormalMapRoot,
+                Path.Combine(Library.Root, "runtime", "controls", $"normal-map-status-{Guid.NewGuid():N}.json"));
+            var normals = status.Maps.GetValueOrDefault("normal");
+            var heights = status.Maps.GetValueOrDefault("height");
+            StorageText.Text = normals + heights == 0
+                ? "No normal maps generated yet."
+                : $"{normals:N0} normal maps and {heights:N0} height maps ({status.Bytes / (double)(1L << 30):0.0} GB).";
+            OlderText.Text = $"{status.Older:N0} maps were made with an older version of the recipe.";
+            OlderPanel.Visibility = status.Older > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (Exception error)
+        {
+            StorageText.Text = $"The normal maps couldn't be measured: {error.Message}";
+        }
+    }
+
+    private static TextBlock Note(string text) => new()
+    {
+        Text = text,
+        FontSize = 11,
+        TextWrapping = TextWrapping.Wrap,
+        Foreground = (System.Windows.Media.Brush)Application.Current.FindResource("MutedTextBrush"),
+        Margin = new Thickness(0, 2, 0, 2),
+    };
+
+    private Grid Row(string title, string? detail, string? action, Action onClick)
+    {
+        var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        text.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = title,
+            Foreground = (System.Windows.Media.Brush)FindResource("InkBrush"),
+        });
+        if (detail is not null) text.Children.Add(Note(detail));
+        row.Children.Add(text);
+        if (action is not null)
+        {
+            var button = new Button { Content = action, Style = (Style)FindResource("SecondaryButton") };
+            button.Click += (_, _) => onClick();
+            Grid.SetColumn(button, 1);
+            row.Children.Add(button);
+        }
+        return row;
+    }
+
+    private void SourceOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        Library.NormalMapsIncludeOverlays = OverlaysCheckBox.IsChecked == true;
+        Library.NormalMapsIncludeOriginals = OriginalsCheckBox.IsChecked == true;
+        SourcesChanged();
+    }
+
+    private void AddFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Title = "Select a folder of FFXI game files (it should contain ROM folders)" };
+        if (dialog.ShowDialog(this) != true) return;
+        var folder = dialog.FolderName;
+        if (!Directory.EnumerateFiles(folder, "*.DAT", SearchOption.AllDirectories).Any())
+        {
+            FoundryMessageWindow.ShowMessage(this, "No game files there",
+                "That folder has no .DAT files. Select a folder that follows the game's ROM directory structure, such as an XIPivot pack.");
+            return;
+        }
+        if (!Library.NormalMapFolders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+        {
+            Library.NormalMapFolders = [.. Library.NormalMapFolders, folder];
+        }
+        SourcesChanged();
+        _ = RefreshAsync();
+    }
+
+    private void RemoveFolder(string folder)
+    {
+        Library.NormalMapFolders = Library.NormalMapFolders
+            .Where(item => !item.Equals(folder, StringComparison.OrdinalIgnoreCase)).ToArray();
+        SourcesChanged();
+        _ = RefreshAsync();
+    }
+
+    private void SourcesChanged()
+    {
+        ActionText.Text = Library.NormalMapsEnabled
+            ? "Saved. Normal maps are being updated."
+            : "Saved. Turn on Make normal maps on the Enhance page to generate them.";
+        _ = RestartNormalMapsAsync();
+    }
+
+    private async Task RestartNormalMapsAsync(bool remakeOlder = false)
+    {
+        await _owner.StopNormalMapsAsync();
+        _owner.StartNormalMaps(remakeOlder);
+    }
+
+    private async Task XirisActionAsync(XirisInstall install)
+    {
+        if (install.State == XirisLinkState.Ours)
+        {
+            try
+            {
+                var pack = Library.NormalMapXirisPack;
+                await Task.Run(() => XirisIntegration.Remove(install, pack));
+                ActionText.Text = $"XIris in {install.Folder} was disconnected.";
+            }
+            catch (Exception error)
+            {
+                FoundryMessageWindow.ShowMessage(this, "XIris could not be changed", error.Message, FoundryMessageKind.Error);
+            }
+        }
+        else
+        {
+            var replace = install.State == XirisLinkState.Theirs;
+            if (replace && !FoundryMessageWindow.Confirm(this, "XIris already has material maps",
+                    $"XIris is using its own material folder ({install.PackPath}). Texture Foundry keeps it as " +
+                    $"{XirisIntegration.BackupName} and restores it when you disconnect.",
+                    "Connect", FoundryMessageKind.Information, "Keep mine"))
+            {
+                return;
+            }
+            if (await _owner.SetUpXirisAsync(install, replace))
+            {
+                Library.XirisDeclined = Library.XirisDeclined
+                    .Where(item => !item.Equals(install.Folder, StringComparison.OrdinalIgnoreCase)).ToArray();
+                ActionText.Text = Library.NormalMapsEnabled
+                    ? "XIris is connected. It picks up the maps the next time the game starts."
+                    : "XIris is connected. Turn on Make normal maps on the Enhance page to generate maps for it.";
+                _ = RestartNormalMapsAsync();
+            }
+        }
+        await RefreshAsync();
+    }
+
+    private void ChooseXirisButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Title = "Select your XIris installation folder (the one with XIris's d3d8.dll)" };
+        if (dialog.ShowDialog(this) != true) return;
+        if (!XirisIntegration.IsXirisFolder(dialog.FolderName))
+        {
+            FoundryMessageWindow.ShowMessage(this, "XIris wasn't found in that folder",
+                "Select the folder that contains XIris's d3d8.dll.");
+            return;
+        }
+        if (!Library.XirisFolders.Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase))
+        {
+            Library.XirisFolders = [.. Library.XirisFolders, dialog.FolderName];
+        }
+        _ = RefreshAsync();
+    }
+
+    private void UpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Library.NormalMapsEnabled)
+        {
+            ActionText.Text = "Turn on Make normal maps on the Enhance page first.";
+            return;
+        }
+        ActionText.Text = "Updating the older maps. Progress shows on the Enhance page.";
+        _ = RestartNormalMapsAsync(remakeOlder: true);
+    }
+
+    private async void RemoveUnusedButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!FoundryMessageWindow.Confirm(this, "Remove unused maps?",
+                "This deletes the maps of textures that none of your packs, games or folders use any more. " +
+                "They'd be made again if those textures come back.",
+                "Remove unused maps"))
+        {
+            return;
+        }
+        IsEnabled = false;
+        try
+        {
+            await _owner.StopNormalMapsAsync();
+            var job = await _owner.NormalMapJobAsync(CancellationToken.None, prune: true);
+            await _owner.NormalMapWorker.MakeNormalMapsAsync(
+                job, _owner.NormalMapJobPath(), null, new Progress<string>(message => ActionText.Text = message));
+        }
+        catch (Exception error)
+        {
+            ActionText.Text = error.Message;
+        }
+        finally
+        {
+            IsEnabled = true;
+        }
+        _owner.StartNormalMaps();
+        await RefreshStorageAsync();
+    }
+
+    private async void DeleteAllButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!FoundryMessageWindow.Confirm(this, "Delete all normal maps?",
+                $"This deletes every normal and height map Texture Foundry made, and the {FederatedLibrary.NormalMapViewFolderName} " +
+                "folder. XIris installs using them go back to what they had before. The maps can be made again later.",
+                "Delete all normal maps"))
+        {
+            return;
+        }
+        IsEnabled = false;
+        try
+        {
+            await _owner.StopNormalMapsAsync();
+            var pack = Library.NormalMapXirisPack;
+            var installs = Library.XirisInstalls().Where(install => install.State == XirisLinkState.Ours).ToArray();
+            var store = Library.NormalMapRoot;
+            var views = Library.NormalMapViewRoot;
+            await Task.Run(() =>
+            {
+                foreach (var install in installs) XirisIntegration.Remove(install, pack);
+                if (Directory.Exists(views)) Directory.Delete(views, recursive: true);
+                if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
+            });
+            ActionText.Text = "All normal maps were deleted.";
+        }
+        catch (Exception error)
+        {
+            ActionText.Text = $"Not everything was deleted: {error.Message}";
+        }
+        finally
+        {
+            IsEnabled = true;
+        }
+        await RefreshAsync();
+    }
+
+    private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(Library.NormalMapViewRoot);
+            Process.Start(new ProcessStartInfo(Library.NormalMapViewRoot) { UseShellExecute = true });
+        }
+        catch (Exception error)
+        {
+            FoundryMessageWindow.ShowMessage(this, "The folder could not be opened", error.Message, FoundryMessageKind.Error);
+        }
+    }
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
+}

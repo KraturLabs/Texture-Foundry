@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>FFXI Texture Foundry</AssemblyName>
+    <RootNamespace>FFXITextureLab</RootNamespace>
+    <ApplicationIcon>Assets\TextureLabIcon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FFXITextureLab.Core\FFXITextureLab.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="Assets\SelectCastleHero.png" />
+    <Resource Include="Assets\SelectCastleHero.png" />
+    <None Remove="Assets\TextureLabIcon.ico" />
+    <None Remove="Assets\TextureLabIcon.png" />
+    <None Remove="Assets\Fonts\Geist-Regular.ttf" />
+    <None Remove="Assets\Fonts\Geist-SemiBold.ttf" />
+    <None Remove="Assets\Fonts\GeistMono-Regular.ttf" />
+    <None Remove="Assets\Fonts\Geist-OFL.txt" />
+    <Resource Include="Assets\TextureLabIcon.ico" />
+    <Resource Include="Assets\TextureLabIcon.png" />
+    <Resource Include="Assets\Fonts\Geist-Regular.ttf" />
+    <Resource Include="Assets\Fonts\Geist-SemiBold.ttf" />
+    <Resource Include="Assets\Fonts\GeistMono-Regular.ttf" />
+    <Content Include="Assets\Fonts\Geist-OFL.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

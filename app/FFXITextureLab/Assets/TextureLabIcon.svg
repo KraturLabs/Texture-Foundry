@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F0CF83" />
+      <stop offset="0.42" stop-color="#D3A757" />
+      <stop offset="1" stop-color="#A8752F" />
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#43868C" />
+      <stop offset="1" stop-color="#235B63" />
+    </linearGradient>
+    <linearGradient id="stone" x1="0.12" y1="0.05" x2="0.88" y2="0.96">
+      <stop offset="0" stop-color="#E7C88E" />
+      <stop offset="0.52" stop-color="#C99A5B" />
+      <stop offset="1" stop-color="#9F6C37" />
+    </linearGradient>
+    <pattern id="pixels" width="104" height="104" patternUnits="userSpaceOnUse">
+      <rect width="104" height="104" fill="#A96F32" />
+      <rect width="52" height="52" fill="#C18A47" />
+      <rect x="52" width="52" height="52" fill="#8B5529" />
+      <rect y="52" width="52" height="52" fill="#D6A65F" />
+      <rect x="52" y="52" width="52" height="52" fill="#B17438" />
+      <path d="M52 0V104M0 52H104" stroke="#4D2D1D" stroke-opacity="0.32" stroke-width="4" />
+    </pattern>
+    <clipPath id="leftTexture">
+      <path d="M365 264 C376 264 385 272 394 281 L589 476 C598 485 604 494 604 505 C604 516 598 525 589 534 L394 729 C385 738 376 746 365 746 C354 746 345 738 336 729 L141 534 C132 525 126 516 126 505 C126 494 132 485 141 476 L336 281 C345 272 354 264 365 264 Z" />
+    </clipPath>
+    <clipPath id="rightTexture">
+      <path d="M662 349 C673 349 682 357 691 366 L896 571 C905 580 911 589 911 600 C911 611 905 620 896 629 L691 834 C682 843 673 851 662 851 C651 851 642 843 633 834 L428 629 C419 620 413 611 413 600 C413 589 419 580 428 571 L633 366 C642 357 651 349 662 349 Z" />
+    </clipPath>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="20" stdDeviation="18" flood-color="#02070B" flood-opacity="0.72" />
+    </filter>
+    <filter id="softTexture" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.026" numOctaves="2" seed="29" result="grain" />
+      <feColorMatrix in="grain" type="matrix" values="0.32 0 0 0 0.45  0 0.27 0 0 0.30  0 0 0.18 0 0.18  0 0 0 0.22 0" result="warmGrain" />
+      <feBlend in="SourceGraphic" in2="warmGrain" mode="soft-light" />
+    </filter>
+  </defs>
+
+  <!-- The three-shape mark is intentionally background-free for Windows and in-app use. -->
+  <g transform="translate(512 512) scale(1.05) translate(-512 -512)">
+    <!-- The teal plate is deliberately plain: it frames the specimens without becoming a third sample. -->
+    <g filter="url(#shadow)">
+    <path d="M515 154 C527 154 537 163 547 173 L862 488 C872 498 879 508 879 520 C879 532 872 542 862 552 L547 867 C537 877 527 886 515 886 C503 886 493 877 483 867 L168 552 C158 542 151 532 151 520 C151 508 158 498 168 488 L483 173 C493 163 503 154 515 154 Z"
+          fill="url(#teal)" stroke="#4F9197" stroke-width="7" />
+    <path d="M515 171 L862 518 L515 865 L168 518 Z" fill="none" stroke="#173F48" stroke-opacity="0.58" stroke-width="8" />
+    </g>
+
+    <!-- Coarse source specimen. -->
+    <g filter="url(#shadow)">
+    <path d="M365 230 C379 230 390 240 401 251 L619 469 C630 480 638 491 638 505 C638 519 630 530 619 541 L401 759 C390 770 379 780 365 780 C351 780 340 770 329 759 L111 541 C100 530 92 519 92 505 C92 491 100 480 111 469 L329 251 C340 240 351 230 365 230 Z" fill="url(#gold)" />
+    <path d="M365 248 C377 248 386 257 396 267 L603 474 C613 484 620 493 620 505 C620 517 613 526 603 536 L396 743 C386 753 377 762 365 762 C353 762 344 753 334 743 L127 536 C117 526 110 517 110 505 C110 493 117 484 127 474 L334 267 C344 257 353 248 365 248 Z" fill="#3A2517" />
+    <g clip-path="url(#leftTexture)">
+      <rect x="106" y="250" width="520" height="520" fill="url(#pixels)" />
+      <rect x="158" y="302" width="104" height="104" fill="#E2B873" opacity="0.58" />
+      <rect x="366" y="406" width="104" height="104" fill="#70401F" opacity="0.46" />
+      <rect x="262" y="614" width="104" height="104" fill="#DDA75C" opacity="0.48" />
+      <path d="M120 300 L485 665" stroke="#F0D4A0" stroke-opacity="0.13" stroke-width="18" />
+    </g>
+    <path d="M365 230 C379 230 390 240 401 251 L619 469 C630 480 638 491 638 505" fill="none" stroke="#F5DC9B" stroke-width="5" stroke-linecap="round" opacity="0.88" />
+    </g>
+
+    <!-- Refined result specimen, intentionally in front. -->
+    <g filter="url(#shadow)">
+    <path d="M662 314 C676 314 687 324 698 335 L926 563 C937 574 945 586 945 600 C945 614 937 626 926 637 L698 865 C687 876 676 886 662 886 C648 886 637 876 626 865 L398 637 C387 626 379 614 379 600 C379 586 387 574 398 563 L626 335 C637 324 648 314 662 314 Z" fill="url(#gold)" />
+    <path d="M662 332 C674 332 683 341 693 351 L910 568 C920 578 927 588 927 600 C927 612 920 622 910 632 L693 849 C683 859 674 868 662 868 C650 868 641 859 631 849 L414 632 C404 622 397 612 397 600 C397 588 404 578 414 568 L631 351 C641 341 650 332 662 332 Z" fill="#3A2517" />
+    <g clip-path="url(#rightTexture)">
+      <rect x="395" y="330" width="540" height="540" fill="url(#stone)" filter="url(#softTexture)" />
+      <path d="M758 350 C728 416 748 470 710 522 C687 553 700 581 674 609
+               M674 609 C623 626 570 601 425 654
+               M674 609 C721 660 779 681 901 735
+               M674 609 C699 684 661 744 690 850"
+            fill="none" stroke="#704321" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M764 352 C735 418 755 471 716 526 C695 555 706 581 681 604
+               M668 604 C620 620 568 596 423 649
+               M681 613 C727 663 783 683 904 731
+               M681 613 C705 686 669 744 697 850"
+            fill="none" stroke="#E8C88E" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72" />
+      <path d="M430 430 C520 397 604 410 707 382 M520 786 C626 750 753 778 865 734"
+            fill="none" stroke="#F0D3A0" stroke-width="6" stroke-linecap="round" opacity="0.15" />
+    </g>
+    <path d="M662 314 C676 314 687 324 698 335 L926 563 C937 574 945 586 945 600" fill="none" stroke="#F5DC9B" stroke-width="5" stroke-linecap="round" opacity="0.88" />
+    </g>
+  </g>
+</svg>

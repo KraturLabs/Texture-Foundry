@@ -1,0 +1,26 @@
+<Window x:Class="FFXITextureLab.ComparisonProgressWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FFXITextureLab"
+        Title="Preparing comparison" Width="560" SizeToContent="Height" MaxHeight="620"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{StaticResource PaperBrush}" local:NativeWindowTheme.UsePrimaryCaption="True">
+    <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Border Style="{StaticResource FoundryDialogHeader}">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="Preparing comparison" Style="{StaticResource FoundryDialogHeaderTitle}"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+        <StackPanel Grid.Row="1" Margin="28,22,28,28">
+            <TextBlock Text="Creating sample images" Style="{StaticResource FoundryDialogBodyTitle}"/>
+            <ProgressBar Style="{StaticResource AppActivityProgressBar}"
+                         IsIndeterminate="True" Margin="0,20,0,0"/>
+            <TextBlock Text="Closing this window stops preparation." Foreground="{StaticResource MutedTextBrush}"
+                       FontSize="10" Margin="0,10,0,0"/>
+        </StackPanel>
+    </Grid>
+</Window>

@@ -1,0 +1,3 @@
+# Standard Default Model pipeline; no inference framework or research dependencies.
+Pillow==12.3.0
+numpy==2.5.2

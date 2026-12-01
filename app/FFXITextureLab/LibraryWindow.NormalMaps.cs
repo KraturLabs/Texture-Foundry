@@ -1,0 +1,319 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using FFXITextureLab.Core;
+
+namespace FFXITextureLab;
+
+/// <summary>Normal maps for the textures enabled games use: made in the background after a completed
+/// Enhance run or when the option is ticked, stopped by unticking it or by starting Enhance.</summary>
+public partial class LibraryWindow
+{
+    private CancellationTokenSource? _normalMapCancellation;
+    private Task _normalMapRun = Task.CompletedTask;
+    private string? _normalMapGpuControlPath;
+    private bool _loadingNormalMaps;
+    private Task? _gpuCapacityCheck;
+    private GpuCapacity? _gpuCapacity;
+
+    private void RefreshNormalMapsOption()
+    {
+        _loadingNormalMaps = true;
+        NormalMapsCheckBox.IsChecked = _library.NormalMapsEnabled;
+        _loadingNormalMaps = false;
+        RefreshGpuCapacityNotice();
+    }
+
+    /// <summary>Tells people what their graphics card's memory means: how many textures stay original, and how many
+    /// can't get a normal map at the chosen Detail. Hidden when the card can't be read.</summary>
+    private void RefreshGpuCapacityNotice()
+    {
+        // shortcut: checked once a session; enabling or adding a game shows up after a restart.
+        _gpuCapacityCheck ??= CheckGpuCapacityAsync();
+        if (_gpuCapacity?.CardBytes is not long bytes)
+        {
+            GpuCapacityText.Visibility = Visibility.Collapsed;
+            NormalMapsCapacityText.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var card = $"Your graphics card has {Math.Round(bytes / (double)(1L << 30)):0} GB of video memory";
+        var kept = _gpuCapacity.EnhanceTooLarge;
+        ShowCapacity(GpuCapacityText, kept, kept == 0
+            ? $"{card}, enough to enhance every texture."
+            : $"{card}. {Textures(kept)} too large to enhance with that much, so {(kept == 1 ? "it" : "they")} will stay original.");
+        var scale = BuildVariants.TryRequestedScale(_library.ActiveRecipe, out var detail) ? detail : 4;
+        var skipped = _gpuCapacity.NormalMapsTooLarge?.GetValueOrDefault(scale.ToString(CultureInfo.InvariantCulture)) ?? 0;
+        ShowCapacity(NormalMapsCapacityText, skipped, skipped == 0
+            ? $"{card}, enough for every normal map at {scale}x."
+            : $"{card}. At {scale}x, {Textures(skipped).ToLowerInvariant()} too large to get a normal map with that much, so {(skipped == 1 ? "it" : "they")} will be skipped.");
+
+        static string Textures(int count) => count == 1 ? "1 texture is" : $"{count:N0} textures are";
+    }
+
+    private void ShowCapacity(TextBlock line, int shortfall, string message)
+    {
+        line.Text = message;
+        line.Foreground = (Brush)FindResource(shortfall == 0 ? "MutedTextBrush" : "GoldTextBrush");
+        line.Visibility = Visibility.Visible;
+    }
+
+    private async Task CheckGpuCapacityAsync()
+    {
+        try
+        {
+            var libraryRoot = _library.Root;
+            var hashes = await Task.Run(() =>
+            {
+                using var library = OpenLibrary(libraryRoot);
+                return library.EnabledInventorySha256s();
+            }, _lifetime.Token);
+            _gpuCapacity = await _pythonWorker.CheckGpuCapacityAsync(
+                hashes, Path.Combine(libraryRoot, "runtime", "controls"), _lifetime.Token);
+        }
+        catch (Exception error) when (!_isClosing)
+        {
+            // The notice is only advice: without an answer it stays hidden.
+            RecordDiagnostic("gpu-capacity", error.ToString());
+        }
+        if (!_isClosing) RefreshGpuCapacityNotice();
+    }
+
+    private void NormalMapsCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loadingNormalMaps)
+        {
+            return;
+        }
+        var enable = NormalMapsCheckBox.IsChecked == true;
+        if (enable && !File.Exists(_pythonWorker.NormalMapModelPath) && !FoundryMessageWindow.Confirm(
+                this,
+                "Download the normal-map model?",
+                "Normal maps are made by PBRFusion 4, an AI model (Apache-2.0 licence) that is downloaded once: " +
+                "about 4.3 GB from Hugging Face. Texture Foundry checks it against its known fingerprint before using it.",
+                "Download and start",
+                FoundryMessageKind.Information,
+                "Not now"))
+        {
+            RefreshNormalMapsOption();
+            return;
+        }
+        try
+        {
+            _library.NormalMapsEnabled = enable;
+        }
+        catch (Exception error)
+        {
+            ShowError("Normal maps could not be changed", error);
+            RefreshNormalMapsOption();
+            return;
+        }
+        if (!enable)
+        {
+            _normalMapCancellation?.Cancel();
+        }
+        else if (_enhancementCancellation is null)
+        {
+            // A running Enhance makes them when it completes.
+            StartNormalMaps();
+        }
+    }
+
+    internal void StartNormalMaps(bool remakeOlder = false)
+    {
+        if (_isClosing || _normalMapCancellation is not null || !_library.NormalMapsEnabled)
+        {
+            return;
+        }
+        _normalMapCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _normalMapRun = MakeNormalMapsAsync(_normalMapCancellation, remakeOlder);
+    }
+
+    /// <summary>Frees the GPU for Enhance. Maps already made are kept; the next run makes the rest.</summary>
+    internal async Task StopNormalMapsAsync()
+    {
+        _normalMapCancellation?.Cancel();
+        await _normalMapRun;
+    }
+
+    internal FederatedLibrary NormalMapLibrary => _library;
+
+    internal PythonWorker NormalMapWorker => _pythonWorker;
+
+    private async Task MakeNormalMapsAsync(CancellationTokenSource cancellation, bool remakeOlder)
+    {
+        ShowNormalMapStatus("Normal maps: finding the textures in game…");
+        var completed = false;
+        try
+        {
+            if (!File.Exists(_pythonWorker.NormalMapModelPath))
+            {
+                await _pythonWorker.DownloadNormalMapModelAsync(new Progress<string>(ShowNormalMapStatus), cancellation.Token);
+            }
+            var job = await NormalMapJobAsync(cancellation.Token, remakeOlder: remakeOlder);
+            if (job.Sources.Count == 0)
+            {
+                ShowNormalMapStatus("Normal maps: nothing to generate maps for yet. Enhance some textures, or add a folder in Settings.");
+                return;
+            }
+            _normalMapGpuControlPath = CreateGpuWorkloadControl(_library.GpuWorkloadMode);
+            await _pythonWorker.MakeNormalMapsAsync(
+                job,
+                NormalMapJobPath(),
+                _normalMapGpuControlPath,
+                new Progress<string>(ShowNormalMapStatus),
+                cancellation.Token);
+            completed = true;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_isClosing) ShowNormalMapStatus("Normal maps stopped. Maps already made are kept.");
+        }
+        catch (Exception error) when (!_isClosing)
+        {
+            RecordDiagnostic("normal-maps", error.ToString());
+            ShowNormalMapStatus($"Normal maps stopped: {error.Message}");
+        }
+        finally
+        {
+            if (_normalMapGpuControlPath is not null)
+            {
+                try { File.Delete(_normalMapGpuControlPath); }
+                catch (IOException) { /* a leftover control file is harmless; the next start makes its own */ }
+                _normalMapGpuControlPath = null;
+            }
+            _normalMapCancellation = null;
+            cancellation.Dispose();
+        }
+        if (completed && !_isClosing)
+        {
+            await OfferXirisSetupAsync();
+        }
+    }
+
+    /// <summary>What a run works on: every source, with the XIris pack kept whenever an XIris install uses it.</summary>
+    internal async Task<NormalMapJob> NormalMapJobAsync(CancellationToken cancellationToken, bool remakeOlder = false,
+        bool prune = false)
+    {
+        var libraryRoot = _library.Root;
+        return await Task.Run(() =>
+        {
+            using var library = OpenLibrary(libraryRoot);
+            var xiris = library.XirisInstalls().Any(install =>
+                install.State is XirisLinkState.Ours or XirisLinkState.ThroughOther);
+            return new NormalMapJob(library.NormalMapSources(), library.NormalMapRoot, library.NormalMapViewRoot,
+                xiris, remakeOlder, prune);
+        }, cancellationToken);
+    }
+
+    internal string NormalMapJobPath() =>
+        Path.Combine(_library.Root, "runtime", "controls", $"normal-maps-{Guid.NewGuid():N}.json");
+
+    /// <summary>Offers each XIris install that isn't using these maps yet, once: someone else's materials folder is
+    /// only renamed when the person says so. "Not now" is remembered; Settings can still set it up later.</summary>
+    private async Task OfferXirisSetupAsync()
+    {
+        IReadOnlyList<XirisInstall> installs;
+        try
+        {
+            var libraryRoot = _library.Root;
+            installs = await Task.Run(() =>
+            {
+                using var library = OpenLibrary(libraryRoot);
+                return library.XirisInstalls();
+            }, _lifetime.Token);
+        }
+        catch (Exception error) when (!_isClosing)
+        {
+            RecordDiagnostic("xiris", error.ToString());
+            return;
+        }
+        var declined = _library.XirisDeclined.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var changed = false;
+        var pack = _library.NormalMapXirisPack;
+        // An install whose materials link leads to another install's (Ascension to retail) comes last, and each is
+        // looked at again just before asking: setting up the other one may already have answered it.
+        var ordered = installs.OrderBy(install => installs.Any(other =>
+            string.Equals(install.Leads, other.PackPath, StringComparison.OrdinalIgnoreCase)));
+        foreach (var listed in ordered.Where(install => !declined.Contains(install.Folder)))
+        {
+            var install = XirisIntegration.Inspect(listed.Folder, pack, listed.GameRoot);
+            if (install.State is not (XirisLinkState.NotSetUp or XirisLinkState.Theirs)) continue;
+            if (!FoundryMessageWindow.Confirm(
+                    this,
+                    "Connect XIris?",
+                    $"XIris is installed in {install.Folder}. Connect it to Texture Foundry's normal maps for enhanced " +
+                    "surface detail and lighting? XIris picks them up the next time the game starts, and you can " +
+                    "disconnect it in Normal Maps settings.",
+                    "Connect",
+                    FoundryMessageKind.Information,
+                    "Not now"))
+            {
+                declined.Add(install.Folder);
+                continue;
+            }
+            var replace = install.State == XirisLinkState.Theirs && FoundryMessageWindow.Confirm(
+                this,
+                "XIris already has material maps",
+                $"XIris is using its own material folder ({install.PackPath}). Texture Foundry keeps it as " +
+                $"{XirisIntegration.BackupName} and restores it when you disconnect.",
+                "Connect",
+                FoundryMessageKind.Information,
+                "Keep mine");
+            if (install.State == XirisLinkState.Theirs && !replace)
+            {
+                declined.Add(install.Folder);
+                continue;
+            }
+            changed |= await SetUpXirisAsync(install, replace);
+        }
+        _library.XirisDeclined = declined.ToArray();
+        if (changed)
+        {
+            StartNormalMaps();   // writes the XIris pack from the maps already made
+        }
+    }
+
+    internal async Task<bool> SetUpXirisAsync(XirisInstall install, bool replaceTheirs)
+    {
+        try
+        {
+            var pack = _library.NormalMapXirisPack;
+            await Task.Run(() => XirisIntegration.SetUp(install, pack, replaceTheirs));
+            return true;
+        }
+        catch (Exception error) when (!_isClosing)
+        {
+            ShowError("XIris could not be connected", error);
+            return false;
+        }
+    }
+
+    private void ShowNormalMapStatus(string message)
+    {
+        if (_isClosing) return;
+        NormalMapsStatusText.Text = message;
+        NormalMapsStatusText.ToolTip = message;
+        NormalMapsStatusText.Visibility = Visibility.Visible;
+    }
+
+    private void OpenNormalMapsFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(_library.NormalMapViewRoot);
+            Process.Start(new ProcessStartInfo(_library.NormalMapViewRoot) { UseShellExecute = true });
+        }
+        catch (Exception error)
+        {
+            ShowError("The normal maps folder could not be opened", error);
+        }
+    }
+
+    private void NormalMapSettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        new NormalMapsWindow(this).ShowDialog();
+    }
+}

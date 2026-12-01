@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "note": "Project-owned collection definitions. Region rollups list exact zone names as recorded by the pinned identity sources. Zones are matched by exact normalized name, never by substring guessing. A zone that a client does not ship is reported as missing rather than silently dropped.",
+  "regions": [
+    {
+      "id": "region:bastok-city",
+      "label": "Bastok city scenery",
+      "description": "The four Bastok city zones: Bastok Mines, Bastok Markets, Port Bastok, and Metalworks.",
+      "zones": [
+        "Bastok Mines",
+        "Bastok Markets",
+        "Port Bastok",
+        "Metalworks"
+      ]
+    },
+    {
+      "id": "region:san-doria-city",
+      "label": "San d'Oria city scenery",
+      "description": "The four San d'Oria city zones: Northern San d'Oria, Southern San d'Oria, Port San d'Oria, and Chateau d'Oraguille.",
+      "zones": [
+        "Northern San d'Oria",
+        "Southern San d'Oria",
+        "Port San d'Oria",
+        "Chateau d'Oraguille"
+      ]
+    },
+    {
+      "id": "region:windurst-city",
+      "label": "Windurst city scenery",
+      "description": "The five Windurst city zones: Windurst Waters, Windurst Walls, Windurst Woods, Port Windurst, and Heavens Tower.",
+      "zones": [
+        "Windurst Waters",
+        "Windurst Walls",
+        "Windurst Woods",
+        "Port Windurst",
+        "Heavens Tower"
+      ]
+    },
+    {
+      "id": "region:jeuno-city",
+      "label": "Jeuno city scenery",
+      "description": "The four Jeuno city zones: Lower Jeuno, Upper Jeuno, Port Jeuno, and Ru'Lude Gardens.",
+      "zones": [
+        "Lower Jeuno",
+        "Upper Jeuno",
+        "Port Jeuno",
+        "Ru'Lude Gardens"
+      ]
+    }
+  ]
+}

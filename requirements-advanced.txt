@@ -1,0 +1,54 @@
+# Required NVIDIA/CUDA inference stack for the packaged runtime. Application pins are installed
+# separately from bundled wheels; torch/torchvision come from https://download.pytorch.org/whl/cu130.
+torch==2.13.0+cu130
+torchvision==0.28.0+cu130
+safetensors==0.8.0
+spandrel==0.4.2
+spandrel-extra-arches==0.2.0
+einops==0.8.2
+filelock==3.32.7
+fsspec==2026.7.0
+jinja2==3.1.6
+MarkupSafe==3.0.3
+mpmath==1.3.0
+networkx==3.6.1
+setuptools==84.0.0
+sympy==1.14.0
+typing-extensions==4.16.0
+# Normal maps (optional, experimental): PBRFusion 4 runs through diffusers/transformers; its 4.3 GB model is
+# downloaded when someone first turns normal maps on. Versions resolved together with the pins above.
+diffusers==0.39.0
+transformers==5.15.1
+huggingface-hub==1.28.0
+tokenizers==0.22.2
+opencv-python-headless==5.0.0.93
+regex==2026.11.25
+pyyaml==6.0.4
+tqdm==4.70.1
+packaging==26.4
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.20
+urllib3==2.8.0
+importlib-metadata==10.2.0
+zipp==4.1.2
+hf-xet==1.8.0
+httpx==0.29.0
+httpcore==1.0.9
+h11==0.16.0
+anyio==4.16.0
+typer==0.29.3
+click==8.5.1
+colorama==0.4.6
+rich==15.0.0
+markdown-it-py==4.3.0
+mdurl==0.1.2
+pygments==2.21.0
+shellingham==1.5.4
+annotated-doc==0.0.7
+annotated-types==0.8.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+typing-inspection==0.4.5
+lazy-importer==0.1.0
