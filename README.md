@@ -7,6 +7,10 @@ into texture packs that load through [XIPivot](https://github.com/HealsCodes/XIP
 zones, characters and gear you care about, choose how you want them to look, and play. Your
 original game files are never changed, and you can go back to the original textures at any time.
 
+### [⬇ Download Texture Foundry 1.0.0](https://github.com/KraturLabs/Texture-Foundry/releases/latest)
+
+For Windows 11 with an NVIDIA graphics card. See [Requirements](#requirements) and [Install](#install).
+
 ![An original Bastok wall texture next to the same texture enhanced at 4x](docs/assets/screenshots/before-after-brick-wall.png)
 
 ## What it does
@@ -22,7 +26,8 @@ original game files are never changed, and you can go back to the original textu
 - **Play with it:** Texture Foundry connects to XIPivot in Ashita or Windower for you.
 - **One copy for every install:** each enhanced texture is stored once and shared with every FFXI
   installation you turn on.
-- **Normal maps (experimental):** give walls, floors and rocks real depth with lighting mods such as XIris.
+- **Normal maps (experimental):** give walls, floors and rocks the appearance of surface depth with
+  lighting mods such as [XIris](https://github.com/KraturLabs/XIris).
 
 ## Requirements
 
@@ -39,7 +44,7 @@ Python, .NET and the upscaling models come with the download; you don't need to 
 
 ## Install
 
-1. Download the latest zip from the [Releases page](../../releases/latest).
+1. Download the latest zip from the [Releases page](https://github.com/KraturLabs/Texture-Foundry/releases/latest).
 2. Extract the whole folder somewhere permanent, for example `C:\Games\Texture Foundry`. Keep the
    path short (100 characters at most) and keep the folder: your enhanced textures live inside it.
 3. With an Internet connection, double-click **Install FFXI Texture Foundry.cmd**. It checks for an
@@ -126,10 +131,14 @@ Else uses **HDCube3** and **TextureDAT2** blended evenly for a cleaner, more bal
 
 ## Normal maps (experimental)
 
-A normal map tells the lighting which way each tiny part of a surface faces. With a lighting mod
-that uses them, such as XIris, the stones in a wall, cracks in a floor and grain in wood pick up
-light and shade from the light around them, instead of looking flat and painted on. FFXI doesn't
-use normal maps on its own, so you'll need a mod like XIris to see the difference.
+A normal map tells the lighting which way each tiny part of a surface faces. It doesn't change the
+shape of anything; it changes how light falls across it. With a lighting mod that uses them, the
+stones in a wall, cracks in a floor and grain in wood pick up light and shade from the light around
+them, instead of looking flat and painted on. FFXI doesn't use normal maps on its own, so you'll need
+a mod like that to see the difference.
+
+[**XIris**](https://github.com/KraturLabs/XIris), our new renderer for FFXI with Direct3D 12,
+ray-traced lighting and DLSS, uses these maps, and Texture Foundry can set them up for it.
 
 ![A wall texture with its normal map, height map, and the texture lit with the normal map](docs/assets/screenshots/normal-map-stone-wall.png)
 
