@@ -1594,8 +1594,11 @@ public partial class LibraryWindow : Window
                         {
                             try
                             {
+                                // A connection still under release 1.0.0's overlay names is
+                                // re-attached here, which renames it in XIPivot.
                                 if (!attachmentService.IsAttachedToGeneration(
-                                        location.Id, location.DisplayName, current, ready.Endpoint))
+                                        location.Id, location.DisplayName, current, ready.Endpoint,
+                                        allowLegacyNames: false))
                                 {
                                     attachmentService.Attach(
                                         location.Id, location.DisplayName, location.GameRoot, current, ready.Endpoint,
@@ -2235,6 +2238,7 @@ public partial class LibraryWindow : Window
                 new Progress<string>(_ => preparing.SetStatus("Creating the comparison images")),
                 comparisonCancellation.Token,
                 enhanceRecipes: enhanceRecipes);
+            ComparisonSampleLabels.Apply(result.Report.ReviewReport, sources);
             var review = new ReviewWindow(
                 [new ProjectReviewSource("Appearance comparison", result.Report.ReviewReport)],
                 _library.ActiveRecipe,

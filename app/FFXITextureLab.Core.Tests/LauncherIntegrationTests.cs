@@ -288,7 +288,7 @@ public sealed class LauncherIntegrationTests : IDisposable
             "abcdefgh12345678", "PromathiaXI", Path.Combine(_root, "game"), generation, endpoint);
 
         Assert.Equal(
-            ["XI-View", "Texture Lab - PromathiaXI", "Texture Lab - Shared"],
+            ["XI-View", "Texture Foundry - PromathiaXI", "Texture Foundry - Shared"],
             XipivotConfiguration.ReadOverlayValues(endpoint, File.ReadAllText(config)));
         Assert.All(attachment.JunctionPaths, path => Assert.True(Directory.Exists(path)));
         Assert.Contains("<unrelated>keep-me</unrelated>", File.ReadAllText(config), StringComparison.Ordinal);

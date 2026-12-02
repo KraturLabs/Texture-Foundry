@@ -161,6 +161,25 @@ public sealed class FederatedAttachmentService(
     private readonly ManagedJunctionService _junctions = junctions ?? new ManagedJunctionService();
     private readonly Action<string, string> _ensureGameNotRunning = ensureGameNotRunning ?? EnsureGameNotRunning;
 
+    // XIPivot shows overlay names to players, in pivot.ini and as folders in its overlay root.
+    // Release 1.0.0 still used the prototype's "Texture Lab" names. Those are recognized as this
+    // app's own, so the next attach renames an existing connection in place instead of leaving
+    // the old entry loaded beside the new one.
+    private const string OverlayPrefix = "Texture Foundry - ";
+    private const string LegacyOverlayPrefix = "Texture Lab - ";
+    private const string SharedOverlayName = OverlayPrefix + "Shared";
+    private const string LegacySharedOverlayName = LegacyOverlayPrefix + "Shared";
+
+    // Folder names inside each pack generation. They are internal storage, not shown by XIPivot,
+    // and stay unchanged so packs built by earlier releases keep attaching.
+    private const string SharedViewFolder = "Texture Lab Upscale";
+
+    private static string LocationViewFolder(string friendly) => $"Texture Lab - {friendly}";
+
+    private static (string Location, string Shared) OverlayNames(string friendly, bool legacy) => legacy
+        ? (LegacyOverlayPrefix + friendly, LegacySharedOverlayName)
+        : (OverlayPrefix + friendly, SharedOverlayName);
+
     public LauncherDetachPlan PreflightLauncherDetach(
         string managedViewRoot,
         IReadOnlyList<LauncherDetachRequest> requests)
@@ -258,18 +277,17 @@ public sealed class FederatedAttachmentService(
 
         var friendly = Sanitize(locationName);
         var key = locationId[..Math.Min(locationId.Length, 8)].ToLowerInvariant();
+        var names = OverlayNames(friendly, legacy: false);
         var targets = new List<(string Name, string Link, string Target)>();
-        var deltaTarget = Path.Combine(generationRoot, $"Texture Lab - {friendly}");
+        var deltaTarget = Path.Combine(generationRoot, LocationViewFolder(friendly));
         if (Directory.Exists(deltaTarget))
         {
-            var name = $"Texture Lab - {friendly}";
-            targets.Add((name, Path.Combine(overlayRoot, name), deltaTarget));
+            targets.Add((names.Location, Path.Combine(overlayRoot, names.Location), deltaTarget));
         }
-        var sharedTarget = Path.Combine(generationRoot, "Texture Lab Upscale");
+        var sharedTarget = Path.Combine(generationRoot, SharedViewFolder);
         if (Directory.Exists(sharedTarget))
         {
-            const string name = "Texture Lab - Shared";
-            targets.Add((name, Path.Combine(overlayRoot, name), sharedTarget));
+            targets.Add((names.Shared, Path.Combine(overlayRoot, names.Shared), sharedTarget));
         }
         if (targets.Count == 0)
         {
@@ -284,9 +302,7 @@ public sealed class FederatedAttachmentService(
             var generationsRoot = ManagedGenerationsRoot(generationRoot, locationId);
             var legacyPrefix = $"texture-lab-{key}-";
             var replaceNames = XipivotConfiguration.ReadOverlayValues(endpoint, original)
-                .Where(name => name.StartsWith(legacyPrefix, StringComparison.OrdinalIgnoreCase) ||
-                               name.Equals($"Texture Lab - {friendly}", StringComparison.OrdinalIgnoreCase) ||
-                               name.Equals("Texture Lab - Shared", StringComparison.OrdinalIgnoreCase))
+                .Where(name => IsManagedOverlayName(name, friendly, legacyPrefix))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             foreach (var name in replaceNames)
@@ -518,13 +534,10 @@ public sealed class FederatedAttachmentService(
     {
         var active = XipivotConfiguration.ReadOverlayValues(
             endpoint, File.ReadAllText(endpoint.ConfigurationPath));
-        var friendlyName = $"Texture Lab - {Sanitize(locationName)}";
+        var friendly = Sanitize(locationName);
         var key = locationId[..Math.Min(locationId.Length, 8)].ToLowerInvariant();
         var legacyPrefix = $"texture-lab-{key}-";
-        return active.Any(name =>
-            name.Equals(friendlyName, StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("Texture Lab - Shared", StringComparison.OrdinalIgnoreCase) ||
-            name.StartsWith(legacyPrefix, StringComparison.OrdinalIgnoreCase));
+        return active.Any(name => IsManagedOverlayName(name, friendly, legacyPrefix));
     }
 
     public bool HasCurrentManagedJunction(
@@ -547,19 +560,20 @@ public sealed class FederatedAttachmentService(
         XipivotEndpoint endpoint)
     {
         generationRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(generationRoot));
+        var friendly = Sanitize(locationName);
+        return HasManagedJunctions(locationId, friendly, generationRoot, endpoint, legacy: false) ||
+               HasManagedJunctions(locationId, friendly, generationRoot, endpoint, legacy: true);
+    }
+
+    private bool HasManagedJunctions(
+        string locationId,
+        string friendly,
+        string generationRoot,
+        XipivotEndpoint endpoint,
+        bool legacy)
+    {
         var overlayRoot = endpoint.OverlayRoot;
-        var friendlyName = $"Texture Lab - {Sanitize(locationName)}";
-        var expected = new List<(string Name, string Target)>();
-        var delta = Path.Combine(generationRoot, friendlyName);
-        if (Directory.Exists(delta))
-        {
-            expected.Add((friendlyName, delta));
-        }
-        var shared = Path.Combine(generationRoot, "Texture Lab Upscale");
-        if (Directory.Exists(shared))
-        {
-            expected.Add(("Texture Lab - Shared", shared));
-        }
+        var expected = ExpectedOverlays(generationRoot, friendly, legacy);
         if (expected.Count == 0)
         {
             return false;
@@ -586,53 +600,65 @@ public sealed class FederatedAttachmentService(
         string locationId,
         string locationName,
         string gameRoot,
-        string generationRoot)
+        string generationRoot,
+        bool allowLegacyNames = true)
     {
         if (!TryLegacyEndpoint(gameRoot, out var endpoint))
         {
             return false;
         }
-        return IsAttachedToGeneration(locationId, locationName, generationRoot, endpoint);
+        return IsAttachedToGeneration(locationId, locationName, generationRoot, endpoint, allowLegacyNames);
     }
 
+    /// <param name="allowLegacyNames">
+    /// When false, a connection that still uses release 1.0.0's "Texture Lab" overlay names counts as
+    /// not attached, so synchronization re-attaches it under the current names.
+    /// </param>
     public bool IsAttachedToGeneration(
         string locationId,
         string locationName,
         string generationRoot,
-        XipivotEndpoint endpoint)
+        XipivotEndpoint endpoint,
+        bool allowLegacyNames = true)
     {
         generationRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(generationRoot));
         var original = File.ReadAllText(endpoint.ConfigurationPath);
-        var overlayRoot = endpoint.OverlayRoot;
         var active = XipivotConfiguration.ReadOverlayValues(endpoint, original);
-        var friendlyName = $"Texture Lab - {Sanitize(locationName)}";
         var key = locationId[..Math.Min(locationId.Length, 8)].ToLowerInvariant();
         if (active.Any(name => name.StartsWith($"texture-lab-{key}-", StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }
-        var expected = new List<(string Name, string Target)>();
-        var delta = Path.Combine(generationRoot, friendlyName);
-        if (Directory.Exists(delta))
+        var generationsRoot = Directory.GetParent(generationRoot)?.FullName;
+        if (generationsRoot is null)
         {
-            expected.Add((friendlyName, delta));
+            return false;
         }
-        var shared = Path.Combine(generationRoot, "Texture Lab Upscale");
-        if (Directory.Exists(shared))
-        {
-            expected.Add(("Texture Lab - Shared", shared));
-        }
+        var friendly = Sanitize(locationName);
+        return IsAttachedWithNames(friendly, generationRoot, generationsRoot, endpoint.OverlayRoot, active, legacy: false) ||
+               (allowLegacyNames &&
+                IsAttachedWithNames(friendly, generationRoot, generationsRoot, endpoint.OverlayRoot, active, legacy: true));
+    }
+
+    private bool IsAttachedWithNames(
+        string friendly,
+        string generationRoot,
+        string generationsRoot,
+        string overlayRoot,
+        IReadOnlyList<string> active,
+        bool legacy)
+    {
+        var expected = ExpectedOverlays(generationRoot, friendly, legacy);
         if (expected.Count == 0 || expected.Any(item => !active.Contains(item.Name, StringComparer.OrdinalIgnoreCase)))
         {
             return false;
         }
-        if (!expected.Any(item => item.Name.Equals("Texture Lab - Shared", StringComparison.OrdinalIgnoreCase)) &&
-            active.Contains("Texture Lab - Shared", StringComparer.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-        var generationsRoot = Directory.GetParent(generationRoot)?.FullName;
-        if (generationsRoot is null)
+        // Any other managed overlay still listed (a shared view this generation no longer has, or
+        // the same views under the other naming) means XIPivot loads more than this generation.
+        var other = OverlayNames(friendly, !legacy);
+        var unexpected = new[] { OverlayNames(friendly, legacy).Shared, other.Location, other.Shared }
+            .Where(name => !expected.Any(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        if (unexpected.Any(name => active.Contains(name, StringComparer.OrdinalIgnoreCase)))
         {
             return false;
         }
@@ -663,16 +689,20 @@ public sealed class FederatedAttachmentService(
         }
 
         var generationsRoot = Path.Combine(Path.GetFullPath(managedViewRoot), "generations");
-        var friendlyName = $"Texture Lab - {Sanitize(locationName)}";
+        var friendly = Sanitize(locationName);
         var key = locationId[..Math.Min(locationId.Length, 8)].ToLowerInvariant();
         var legacyPrefix = $"texture-lab-{key}-";
         var managedNames = XipivotConfiguration.ReadOverlayValues(endpoint, configurationText)
-            .Where(name => IsManagedOverlayName(name, friendlyName, legacyPrefix))
+            .Where(name => IsManagedOverlayName(name, friendly, legacyPrefix))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var candidateNames = managedNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        candidateNames.Add(friendlyName);
-        candidateNames.Add("Texture Lab - Shared");
+        foreach (var legacy in new[] { false, true })
+        {
+            var names = OverlayNames(friendly, legacy);
+            candidateNames.Add(names.Location);
+            candidateNames.Add(names.Shared);
+        }
         foreach (var path in Directory.EnumerateFileSystemEntries(overlayRoot))
         {
             var name = Path.GetFileName(path);
@@ -706,10 +736,36 @@ public sealed class FederatedAttachmentService(
         return new CleanupSnapshot(configurationText, managedNames, links);
     }
 
-    private static bool IsManagedOverlayName(string name, string friendlyName, string legacyPrefix) =>
-        name.Equals(friendlyName, StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("Texture Lab - Shared", StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith(legacyPrefix, StringComparison.OrdinalIgnoreCase);
+    private static bool IsManagedOverlayName(string name, string friendly, string legacyPrefix)
+    {
+        var current = OverlayNames(friendly, legacy: false);
+        var release100 = OverlayNames(friendly, legacy: true);
+        return name.Equals(current.Location, StringComparison.OrdinalIgnoreCase) ||
+               name.Equals(current.Shared, StringComparison.OrdinalIgnoreCase) ||
+               name.Equals(release100.Location, StringComparison.OrdinalIgnoreCase) ||
+               name.Equals(release100.Shared, StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith(legacyPrefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<(string Name, string Target)> ExpectedOverlays(
+        string generationRoot,
+        string friendly,
+        bool legacy)
+    {
+        var names = OverlayNames(friendly, legacy);
+        var expected = new List<(string Name, string Target)>();
+        var delta = Path.Combine(generationRoot, LocationViewFolder(friendly));
+        if (Directory.Exists(delta))
+        {
+            expected.Add((names.Location, delta));
+        }
+        var shared = Path.Combine(generationRoot, SharedViewFolder);
+        if (Directory.Exists(shared))
+        {
+            expected.Add((names.Shared, shared));
+        }
+        return expected;
+    }
 
     private static bool IsCleanupInspectionFailure(Exception error) =>
         error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or

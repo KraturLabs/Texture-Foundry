@@ -25,8 +25,8 @@ public sealed class FederatedAttachmentTests : IDisposable
 
         var active = OverlayValues(File.ReadAllText(fixture.PivotIni));
         Assert.Equal("server-base", active[0]);
-        Assert.Equal("Texture Lab - AltanaXI", active[^2]);
-        Assert.Equal("Texture Lab - Shared", active[^1]);
+        Assert.Equal("Texture Foundry - AltanaXI", active[^2]);
+        Assert.Equal("Texture Foundry - Shared", active[^1]);
         Assert.All(attachment.JunctionPaths, path =>
             Assert.True((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0));
         Assert.Equal("delta-sentinel", File.ReadAllText(fixture.DeltaSentinel));
@@ -52,13 +52,13 @@ public sealed class FederatedAttachmentTests : IDisposable
         }
         var fixture = CreateFixture();
         var pivotBefore = File.ReadAllBytes(fixture.PivotIni);
-        var sharedCollision = Path.Combine(fixture.OverlayRoot, "Texture Lab - Shared");
+        var sharedCollision = Path.Combine(fixture.OverlayRoot, "Texture Foundry - Shared");
         Directory.CreateDirectory(sharedCollision);
 
         Assert.Throws<IOException>(() => CreateService().Attach(
             fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot));
 
-        var deltaLink = Path.Combine(fixture.OverlayRoot, "Texture Lab - AltanaXI");
+        var deltaLink = Path.Combine(fixture.OverlayRoot, "Texture Foundry - AltanaXI");
         Assert.False(Directory.Exists(deltaLink));
         Assert.True(Directory.Exists(sharedCollision));
         Assert.Equal(pivotBefore, File.ReadAllBytes(fixture.PivotIni));
@@ -91,11 +91,95 @@ public sealed class FederatedAttachmentTests : IDisposable
 
         Assert.False(Directory.Exists(legacyDelta));
         Assert.False(Directory.Exists(legacyShared));
-        Assert.Equal(["server-base", "Texture Lab - AltanaXI", "Texture Lab - Shared"],
+        Assert.Equal(["server-base", "Texture Foundry - AltanaXI", "Texture Foundry - Shared"],
             OverlayValues(File.ReadAllText(fixture.PivotIni)));
         Assert.All(attachment.JunctionPaths, path => Assert.True(Directory.Exists(path)));
 
         service.Detach(attachment);
+    }
+
+    [Fact]
+    public void AttachRenamesRelease100TextureLabOverlaysInPlace()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var fixture = CreateFixture();
+        var junctions = new ManagedJunctionService();
+        var oldDelta = Path.Combine(fixture.OverlayRoot, "Texture Lab - AltanaXI");
+        var oldShared = Path.Combine(fixture.OverlayRoot, "Texture Lab - Shared");
+        junctions.Create(oldDelta, Path.Combine(fixture.GenerationRoot, "Texture Lab - AltanaXI"));
+        junctions.Create(oldShared, Path.Combine(fixture.GenerationRoot, "Texture Lab Upscale"));
+        File.WriteAllText(fixture.PivotIni,
+            $"[settings]{Environment.NewLine}root_path={fixture.OverlayRoot}{Environment.NewLine}" +
+            $"[overlays]{Environment.NewLine}0=server-base{Environment.NewLine}" +
+            $"1=Texture Lab - AltanaXI{Environment.NewLine}2=Texture Lab - Shared{Environment.NewLine}");
+        var service = CreateService(junctions);
+
+        // A 1.0.0 connection still loads, so it reads as attached, but synchronization must not
+        // accept it as current.
+        Assert.True(service.HasManagedAttachment(fixture.LocationId, fixture.LocationName, fixture.GameRoot));
+        Assert.True(service.HasCurrentManagedJunction(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot));
+        Assert.True(service.IsAttachedToGeneration(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot));
+        Assert.False(service.IsAttachedToGeneration(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot,
+            allowLegacyNames: false));
+
+        var attachment = service.Attach(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot);
+
+        Assert.Equal(["server-base", "Texture Foundry - AltanaXI", "Texture Foundry - Shared"],
+            OverlayValues(File.ReadAllText(fixture.PivotIni)));
+        Assert.False(Directory.Exists(oldDelta));
+        Assert.False(Directory.Exists(oldShared));
+        Assert.Equal(
+            [Path.Combine(fixture.OverlayRoot, "Texture Foundry - AltanaXI"),
+             Path.Combine(fixture.OverlayRoot, "Texture Foundry - Shared")],
+            attachment.JunctionPaths);
+        Assert.True(service.IsAttachedToGeneration(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot,
+            allowLegacyNames: false));
+        Assert.Equal("delta-sentinel", File.ReadAllText(fixture.DeltaSentinel));
+        Assert.Equal("shared-sentinel", File.ReadAllText(fixture.SharedSentinel));
+
+        service.Detach(attachment);
+        Assert.Equal(["server-base"], OverlayValues(File.ReadAllText(fixture.PivotIni)));
+    }
+
+    [Fact]
+    public void LeftoverRelease100OverlayBesideCurrentNamesIsNotAttached()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var fixture = CreateFixture();
+        var service = CreateService();
+        var attachment = service.Attach(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot);
+        File.WriteAllText(fixture.PivotIni,
+            $"[settings]{Environment.NewLine}root_path={fixture.OverlayRoot}{Environment.NewLine}" +
+            $"[overlays]{Environment.NewLine}0=server-base{Environment.NewLine}" +
+            $"1=Texture Foundry - AltanaXI{Environment.NewLine}2=Texture Foundry - Shared{Environment.NewLine}" +
+            $"3=Texture Lab - Shared{Environment.NewLine}");
+
+        Assert.False(service.IsAttachedToGeneration(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot));
+
+        var repaired = service.Attach(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot);
+
+        Assert.Equal(["server-base", "Texture Foundry - AltanaXI", "Texture Foundry - Shared"],
+            OverlayValues(File.ReadAllText(fixture.PivotIni)));
+        Assert.True(service.IsAttachedToGeneration(
+            fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot,
+            allowLegacyNames: false));
+        Assert.Equal(attachment.JunctionPaths, repaired.JunctionPaths);
+
+        service.Detach(repaired);
     }
 
     [Fact]
@@ -108,8 +192,8 @@ public sealed class FederatedAttachmentTests : IDisposable
         var fixture = CreateFixture();
         var service = CreateService();
         service.Attach(fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot);
-        var deltaLink = Path.Combine(fixture.OverlayRoot, "Texture Lab - AltanaXI");
-        var sharedLink = Path.Combine(fixture.OverlayRoot, "Texture Lab - Shared");
+        var deltaLink = Path.Combine(fixture.OverlayRoot, "Texture Foundry - AltanaXI");
+        var sharedLink = Path.Combine(fixture.OverlayRoot, "Texture Foundry - Shared");
 
         File.WriteAllText(fixture.PivotIni,
             $"[settings]{Environment.NewLine}root_path={fixture.OverlayRoot}{Environment.NewLine}" +
@@ -127,7 +211,7 @@ public sealed class FederatedAttachmentTests : IDisposable
 
         Assert.True(service.IsAttachedToGeneration(
             fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot));
-        Assert.Equal(["server-base", "Texture Lab - AltanaXI", "Texture Lab - Shared"],
+        Assert.Equal(["server-base", "Texture Foundry - AltanaXI", "Texture Foundry - Shared"],
             OverlayValues(File.ReadAllText(fixture.PivotIni)));
         Assert.All(attachment.JunctionPaths, path => Assert.True(Directory.Exists(path)));
         Assert.Equal("delta-sentinel", File.ReadAllText(fixture.DeltaSentinel));
@@ -147,7 +231,7 @@ public sealed class FederatedAttachmentTests : IDisposable
         File.WriteAllText(fixture.PivotIni,
             $"[settings]{Environment.NewLine}root_path={fixture.OverlayRoot}{Environment.NewLine}" +
             $"[overlays]{Environment.NewLine}0=server-base{Environment.NewLine}" +
-            $"1=Texture Lab - AltanaXI{Environment.NewLine}2=Texture Lab - Shared{Environment.NewLine}");
+            $"1=Texture Foundry - AltanaXI{Environment.NewLine}2=Texture Foundry - Shared{Environment.NewLine}");
 
         var service = CreateService();
         var attachment = service.Attach(
@@ -155,7 +239,7 @@ public sealed class FederatedAttachmentTests : IDisposable
 
         Assert.True(service.IsAttachedToGeneration(
             fixture.LocationId, fixture.LocationName, fixture.GameRoot, fixture.GenerationRoot));
-        Assert.Equal(["server-base", "Texture Lab - AltanaXI", "Texture Lab - Shared"],
+        Assert.Equal(["server-base", "Texture Foundry - AltanaXI", "Texture Foundry - Shared"],
             OverlayValues(File.ReadAllText(fixture.PivotIni)));
         Assert.All(attachment.JunctionPaths, path =>
             Assert.True((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0));
@@ -176,12 +260,12 @@ public sealed class FederatedAttachmentTests : IDisposable
         Directory.CreateDirectory(foreignRoot);
         var foreignSentinel = Path.Combine(foreignRoot, "foreign-sentinel.txt");
         File.WriteAllText(foreignSentinel, "foreign");
-        var friendlyLink = Path.Combine(fixture.OverlayRoot, "Texture Lab - AltanaXI");
+        var friendlyLink = Path.Combine(fixture.OverlayRoot, "Texture Foundry - AltanaXI");
         junctions.Create(friendlyLink, foreignRoot);
         File.WriteAllText(fixture.PivotIni,
             $"[settings]{Environment.NewLine}root_path={fixture.OverlayRoot}{Environment.NewLine}" +
             $"[overlays]{Environment.NewLine}0=server-base{Environment.NewLine}" +
-            $"1=Texture Lab - AltanaXI{Environment.NewLine}");
+            $"1=Texture Foundry - AltanaXI{Environment.NewLine}");
         var pivotBefore = File.ReadAllBytes(fixture.PivotIni);
 
         Assert.Throws<InvalidOperationException>(() => CreateService(junctions).Attach(
@@ -212,9 +296,9 @@ public sealed class FederatedAttachmentTests : IDisposable
         var attachment = service.Attach(
             fixture.LocationId, fixture.LocationName, fixture.GameRoot, independentRoot);
 
-        Assert.Equal(["server-base", "Texture Lab - AltanaXI"],
+        Assert.Equal(["server-base", "Texture Foundry - AltanaXI"],
             OverlayValues(File.ReadAllText(fixture.PivotIni)));
-        Assert.False(Directory.Exists(Path.Combine(fixture.OverlayRoot, "Texture Lab - Shared")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.OverlayRoot, "Texture Foundry - Shared")));
         Assert.True(service.IsAttachedToGeneration(
             fixture.LocationId, fixture.LocationName, fixture.GameRoot, independentRoot));
         Assert.Equal("shared-sentinel", File.ReadAllText(fixture.SharedSentinel));

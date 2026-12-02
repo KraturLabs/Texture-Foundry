@@ -73,7 +73,11 @@ public sealed record RepresentativeSource(
     string RelativePath,
     string SourcePath,
     bool IsWorldArea,
-    bool IsFurnitureOrWorldObject);
+    bool IsFurnitureOrWorldObject)
+{
+    /// <summary>The Select-page group the sample was drawn from, such as "Hume · Base character".</summary>
+    public string SampleCategory { get; init; } = string.Empty;
+}
 
 public sealed record EnhancementQueueSummary(
     string RecipeId,
@@ -1252,10 +1256,13 @@ public sealed partial class FederatedLibrary
             )
             """ + RoutingContextCtes + """
             SELECT s.node_id,s.sha256,s.location_id,s.display_name,s.relative_path,s.game_root,
-                   COALESCE(c.is_world_area,0),COALESCE(c.is_furniture,0)
+                   COALESCE(c.is_world_area,0),COALESCE(c.is_furniture,0),
+                   n.kind,n.label,p.kind,p.label
             FROM candidate_sources s
             LEFT JOIN routing_contexts c
               ON c.location_id=s.location_id AND c.relative_path=s.relative_path
+            LEFT JOIN logical_nodes n ON n.id=s.node_id
+            LEFT JOIN logical_nodes p ON p.id=n.parent_id
             ORDER BY s.node_id,s.sha256;
             """;
         for (var index = 0; index < ids.Length; index++)
@@ -1272,7 +1279,14 @@ public sealed partial class FederatedLibrary
                 new RepresentativeSource(
                     reader.GetString(2), reader.GetString(3), reader.GetString(4),
                     Path.Combine(reader.GetString(5), reader.GetString(4).Replace('/', Path.DirectorySeparatorChar)),
-                    reader.GetBoolean(6), reader.GetBoolean(7))));
+                    reader.GetBoolean(6), reader.GetBoolean(7))
+                {
+                    SampleCategory = SampleCategoryLabel(
+                        reader.IsDBNull(8) ? null : reader.GetString(8),
+                        reader.IsDBNull(9) ? null : reader.GetString(9),
+                        reader.IsDBNull(10) ? null : reader.GetString(10),
+                        reader.IsDBNull(11) ? null : reader.GetString(11)),
+                }));
         }
         if (candidates.Count == 0)
         {
@@ -1325,6 +1339,30 @@ public sealed partial class FederatedLibrary
             }
         }
         return selected;
+    }
+
+    /// <summary>
+    /// Names a comparison sample after the Select-page group it came from. A group directly under a
+    /// category reads on its own ("Hume", "Range equipment appearances"); a nested group also names
+    /// its parent ("Hume · Base character", "Republic of Bastok · Metalworks").
+    /// </summary>
+    public static string SampleCategoryLabel(
+        string? nodeKind,
+        string? nodeLabel,
+        string? parentKind,
+        string? parentLabel)
+    {
+        if (string.IsNullOrWhiteSpace(nodeLabel))
+        {
+            return string.Empty;
+        }
+        if (nodeKind?.StartsWith("unclassified", StringComparison.Ordinal) == true)
+        {
+            return "Unclassified";
+        }
+        return string.IsNullOrWhiteSpace(parentLabel) || parentKind is null or "family"
+            ? nodeLabel
+            : $"{parentLabel} · {nodeLabel}";
     }
 
     public IReadOnlyList<PackViewCandidate> ImportedPackCandidates()

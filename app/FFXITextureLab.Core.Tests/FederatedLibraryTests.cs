@@ -1871,7 +1871,10 @@ public sealed class FederatedLibraryTests : IDisposable
         library.ImportLogicalCatalog(DatCatalog.Load(catalogPath, game));
 
         var source = Assert.Single(library.RepresentativeSources("zone-interior:bastok-markets", 1));
-        Assert.Equal(source, Assert.Single(library.CustomModelSampleSources([relativePath])));
+        Assert.Equal("Bastok Markets interiors", source.SampleCategory);
+        // Custom Models samples carry their own curated categories; the routing facts must match.
+        Assert.Equal(source with { SampleCategory = string.Empty },
+            Assert.Single(library.CustomModelSampleSources([relativePath])));
         Assert.Empty(library.CustomModelSampleSources([relativePath, "ROM/1/63.DAT"]));
         library.SetLocationEnabled(location.Id, false);
         Assert.Empty(library.CustomModelSampleSources([relativePath]));

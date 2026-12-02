@@ -172,6 +172,8 @@ FFXI TEXTURE FOUNDRY
 2. Use Windows x64 with an NVIDIA graphics card and a current NVIDIA driver.
 3. Connect to the Internet, then double-click "Install FFXI Texture Foundry.cmd".
    Setup checks for an NVIDIA adapter, downloads the pinned NVIDIA/CUDA runtime (about 3 GB), and validates it.
+   The app isn't code-signed, so Windows may warn you first: on "Windows protected your PC" click
+   More info, then Run anyway; on "Open File - Security Warning" click Run.
 4. Open the desktop shortcut, add your FFXI folder, then follow Select, Detail and Enhance.
 
 Python, the application runtime, Default Models and texture tools are included. No separate Python,

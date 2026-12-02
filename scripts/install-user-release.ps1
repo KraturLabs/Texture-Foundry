@@ -20,6 +20,24 @@ if (-not (Test-Path -LiteralPath $runtimeManifest -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $appPath -PathType Leaf)) {
     throw "The packaged application is missing: $appPath"
 }
+
+# A browser marks the downloaded zip as coming from the Internet, and Explorer copies that mark
+# onto every extracted file. Windows then shows "Open File - Security Warning" whenever the app
+# starts through the shell: the launch at the end of this script and every desktop-shortcut
+# launch. Running this installer is the user's decision to trust this release, so clear the mark
+# from the release's own files. Library data under work\ is never downloaded and is not walked.
+$unblockErrors = @()
+Get-ChildItem -LiteralPath $projectRoot -Force |
+    Where-Object { -not ($_.PSIsContainer -and $_.Name -eq 'work') } |
+    ForEach-Object {
+        if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force } else { $_ }
+    } |
+    Unblock-File -ErrorAction SilentlyContinue -ErrorVariable +unblockErrors
+if ($unblockErrors.Count -gt 0) {
+    Write-Warning ("Windows may ask for confirmation when Texture Foundry starts: " +
+        "$($unblockErrors.Count) file(s) kept their downloaded-file mark.")
+}
+
 if (-not ('FFXITextureLab.Core.PackagedEnvironment' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'PackagedEnvironment.cs')
 }

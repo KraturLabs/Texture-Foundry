@@ -75,7 +75,7 @@ public sealed class LauncherCleanupTests : IDisposable
         service.Attach(location.Id, location.DisplayName, location.GameRoot, generation,
             LauncherIntegration.Inspect(healthy).Endpoint!);
         var configurationBefore = File.ReadAllBytes(ashita.ConfigurationPath);
-        var friendlyLink = Path.Combine(ashita.OverlayRoot, "Texture Lab - Multi game");
+        var friendlyLink = Path.Combine(ashita.OverlayRoot, "Texture Foundry - Multi game");
 
         var error = Assert.Throws<InvalidOperationException>(() => service.PreflightLauncherDetach(
             library.ViewRoot,

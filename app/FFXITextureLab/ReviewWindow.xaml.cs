@@ -922,7 +922,10 @@ public partial class ReviewWindow : Window
             : string.IsNullOrWhiteSpace(SourceName)
             ? BlockLabel
             : $"{SourceName}  •  {BlockLabel}";
-        public string CategoryLabel => !string.IsNullOrWhiteSpace(Texture.SampleCategory) ? Texture.SampleCategory : string.IsNullOrWhiteSpace(Texture.AssetClass)
+        // Player-facing comparisons never show the router's internal "unclassified" class.
+        public string CategoryLabel => !string.IsNullOrWhiteSpace(Texture.SampleCategory) ? Texture.SampleCategory :
+            string.IsNullOrWhiteSpace(Texture.AssetClass) ||
+            (comparisonOnly && Texture.AssetClass.Equals("unclassified", StringComparison.OrdinalIgnoreCase))
             ? string.Empty
             : SentenceCase(FriendlyAssetClass(Texture.AssetClass));
         public string PolicyProvenanceLabel => comparisonOnly

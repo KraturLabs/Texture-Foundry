@@ -81,7 +81,7 @@ public sealed class FederatedLibraryRelocationTests : IDisposable
         Assert.True(service.HasCurrentManagedJunction(location.Id, location.DisplayName, expectedGeneration, fixture.Endpoint));
         var newGenerations = Path.Combine(fixture.NewRoot, "views", "generations");
         Assert.Equal(Path.Combine(expectedGeneration, $"Texture Lab - {location.DisplayName}"),
-            junctions.ResolveTargetInside(Path.Combine(fixture.Endpoint.OverlayRoot, $"Texture Lab - {location.DisplayName}"), newGenerations));
+            junctions.ResolveTargetInside(Path.Combine(fixture.Endpoint.OverlayRoot, $"Texture Foundry - {location.DisplayName}"), newGenerations));
         Assert.Equal(Path.Combine(expectedGeneration, $"Texture Lab - {location.DisplayName}"),
             junctions.ResolveTargetInside(fixture.FriendlyLink, newGenerations));
         Assert.Equal(fixture.FriendlyLink, library.EnsureFriendlyLocationPackRoot(location.Id));

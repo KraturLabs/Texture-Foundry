@@ -51,8 +51,10 @@ Python, .NET and the upscaling models come with the download; you don't need to 
    NVIDIA card, downloads the NVIDIA/CUDA runtime (about 3 GB) and creates a desktop shortcut.
 4. Open **FFXI Texture Foundry** from the desktop.
 
-Texture Foundry isn't code-signed, so Windows may say "Windows protected your PC" the first time. Click
-**More info**, then **Run anyway**.
+Texture Foundry isn't code-signed, so Windows may warn you when you start the installer. If it says
+"Windows protected your PC", click **More info**, then **Run anyway**. If it shows "Open File - Security
+Warning", click **Run**. The installer then marks its own files as trusted, so the app opens from the
+desktop without these warnings.
 
 If setup reports a problem, fix it and run the installer again. It only rebuilds its own runtime
 and never touches your enhanced textures.
