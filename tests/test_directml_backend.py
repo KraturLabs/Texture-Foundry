@@ -207,8 +207,9 @@ def test_directml_blend_factory_uses_two_independent_directml_sessions(
             device_id,
             gpu_workload_mode,
             minimum_input_size=None,
+            bytes_per_pixel=None,
         ) -> None:
-            created.append((model_path, device_id, gpu_workload_mode, minimum_input_size))
+            created.append((model_path, device_id, gpu_workload_mode, minimum_input_size, bytes_per_pixel))
 
     monkeypatch.setattr(upscale, "DirectMlPbrifyCleaner", FakeCleaner)
     hdcube = tmp_path / "hdcube.onnx"
@@ -223,13 +224,13 @@ def test_directml_blend_factory_uses_two_independent_directml_sessions(
 
     assert isinstance(cleaner, upscale.Blend50Cleaner)
     assert created == [
-        (hdcube, 3, GAMING_GPU_MODE, 2),
-        (texturedat, 3, GAMING_GPU_MODE, 16),
+        (hdcube, 3, GAMING_GPU_MODE, 2, upscale.DIRECTML_BYTES_PER_PIXEL["ESRGAN"]),
+        (texturedat, 3, GAMING_GPU_MODE, 16, upscale.DIRECTML_BYTES_PER_PIXEL["DAT"]),
     ]
     assert cleaner.hdcube3 is not cleaner.texturedat2
 
 
-def test_standalone_directml_pbrify_does_not_receive_a_minimum(monkeypatch, tmp_path) -> None:
+def test_standalone_directml_pbrify_pads_like_spandrel_dat(monkeypatch, tmp_path) -> None:
     created: list[int | None] = []
 
     class FakeCleaner:
@@ -240,8 +241,9 @@ def test_standalone_directml_pbrify_does_not_receive_a_minimum(monkeypatch, tmp_
             device_id,
             gpu_workload_mode,
             minimum_input_size=None,
+            bytes_per_pixel=None,
         ) -> None:
-            created.append(minimum_input_size)
+            created.append((minimum_input_size, bytes_per_pixel))
 
     monkeypatch.setattr(upscale, "DirectMlPbrifyCleaner", FakeCleaner)
     backend = upscale.PbrifyBackend(
@@ -254,4 +256,49 @@ def test_standalone_directml_pbrify_does_not_receive_a_minimum(monkeypatch, tmp_
 
     upscale.create_pbrify_cleaner(backend)
 
-    assert created == [None]
+    assert created == [(16, upscale.DIRECTML_BYTES_PER_PIXEL["DAT"])]
+
+
+def test_directml_memory_check_keeps_what_cannot_fit_and_counts_its_own_pool(monkeypatch) -> None:
+    from ffxi_texture_lab import gpu_adapters
+
+    gib = 1024**3
+    usage = {"local": 2 * gib}
+    monkeypatch.setattr(gpu_adapters, "list_adapters", lambda: [gpu_adapters.Adapter(
+        0, "Card", "AMD", 8 * gib, 0, False, "0x0_0x0", local_budget_bytes=7 * gib, local_usage_bytes=usage["local"])])
+    cleaner = _directml_cleaner(_RepeatingDirectMlSession(), minimum_input_size=16)
+    cleaner.device_id = 0
+    cleaner.bytes_per_pixel = upscale.DIRECTML_BYTES_PER_PIXEL["DAT"]
+    fits, needed, available = cleaner.texture_memory_fit(256, 256, 16)
+    assert fits and available == 5 * gib and needed == 288 * 288 * cleaner.bytes_per_pixel + upscale.DIRECTML_FIXED_BYTES
+    assert not cleaner.texture_memory_fit(512, 512, 16)[0]  # about 13.8 GiB
+    cleaner.upscale_image(_pattern(256, 256), wrap_padding=16)
+    usage["local"] += cleaner.pooled_bytes  # what the pass keeps is in this process's usage, and reusable
+    assert cleaner.texture_memory_fit(256, 256, 16)[2] == 5 * gib
+    cleaner.session = None
+    monkeypatch.setattr(upscale.DirectMlPbrifyCleaner, "_open_session", lambda self: setattr(self, "pooled_bytes", 0) or "new")
+    cleaner.release_transient_memory()
+    assert cleaner.session == "new" and cleaner.pooled_bytes == 0
+
+
+def test_a_texture_that_does_not_fit_first_takes_back_other_sessions_pools(monkeypatch) -> None:
+    from ffxi_texture_lab import gpu_adapters
+
+    gib = 1024**3
+    usage = {"local": 6 * gib}  # another model's pool holds most of an 8 GB card
+    monkeypatch.setattr(gpu_adapters, "list_adapters", lambda: [gpu_adapters.Adapter(
+        0, "Card", "AMD", 8 * gib, 0, False, "0x0_0x0", local_budget_bytes=7 * gib, local_usage_bytes=usage["local"])])
+    holder, runner = (_directml_cleaner(_RepeatingDirectMlSession(), minimum_input_size=16) for _ in range(2))
+    for cleaner in (holder, runner):
+        cleaner.device_id = 0
+        cleaner.bytes_per_pixel = upscale.DIRECTML_BYTES_PER_PIXEL["DAT"]
+    holder.pooled_bytes = 5 * gib
+    monkeypatch.setattr(upscale, "_DIRECTML_SESSIONS", {holder, runner})
+
+    def give_back(self) -> None:
+        usage["local"] -= self.pooled_bytes
+        self.pooled_bytes = 0
+
+    monkeypatch.setattr(upscale.DirectMlPbrifyCleaner, "release_transient_memory", give_back)
+    fits, _needed, available = runner.texture_memory_fit(256, 256, 16)
+    assert fits and available == 6 * gib and holder.pooled_bytes == 0

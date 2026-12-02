@@ -3533,6 +3533,7 @@ public partial class LibraryWindow : Window
                    "Try 4x instead of 4x Double, or use Advanced (CUDA) if it is available; finished files are safe.";
         }
         if (error.Contains("out of memory", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("8007000E", StringComparison.OrdinalIgnoreCase) ||
             error.Contains("CUDA", StringComparison.OrdinalIgnoreCase) &&
             error.Contains("memory", StringComparison.OrdinalIgnoreCase))
         {

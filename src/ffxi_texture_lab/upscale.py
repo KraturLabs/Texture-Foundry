@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,7 +24,7 @@ def _load_cuda() -> None:
         from spandrel import ModelLoader
         from torchvision.transforms.functional import pil_to_tensor, to_pil_image
     except (ImportError, OSError) as error:
-        raise RuntimeError("The NVIDIA/CUDA runtime is missing or damaged. Run the Texture Foundry installer again.") from error
+        raise RuntimeError("The PyTorch runtime is missing or damaged. Run the Texture Foundry installer again.") from error
 
 
 # Measured peak VRAM per input pixel for one forward pass, across 64x64 to 512x512 inputs.
@@ -49,6 +50,16 @@ VRAM_HEADROOM_FRACTION = 0.05
 # Developer switch: "0" leaves PyTorch's allocator uncapped, for A/B comparisons; a number of
 # GiB caps it lower than this card would, to rehearse a smaller card.
 CUDA_ALLOCATOR_CAP_ENV = "FFXI_TEXTURE_FOUNDRY_CUDA_ALLOCATOR_CAP"
+
+# What one DirectML pass needs per padded input pixel, measured on an RTX 5090 from 128 to 640 px squares
+# (2026-12-01) and rounded up to the largest seen, since DirectML rounds allocations up to powers of two:
+# DAT 33-47 KiB, ESRGAN 13-27 KiB, several times CUDA's figures. Plus a fixed allowance for weights and runtime.
+DIRECTML_BYTES_PER_PIXEL = {"DAT": 48 * 1024, "ESRGAN": 28 * 1024}
+DIRECTML_FIXED_BYTES = 512 * 1024**2
+
+# Developer switch: "1" runs every CUDA model at full precision, to measure how far production's
+# reduced precision moves the output (scripts/compare-gpu-parity.py limits). Its cache stays separate.
+FORCE_FP32_ENV = "FFXI_TEXTURE_FOUNDRY_FORCE_FP32"
 
 # Lower bounds on live CUDA memory per padded input pixel for one built-in model pass,
 # measured on an RTX 5080 from 300x200 to 1056x1056. A texture is refused before its pass only
@@ -184,12 +195,14 @@ def resolve_pbrify_backend(
         return PbrifyBackend(
             name=CUDA_GPU_BACKEND,
             display_name=f"CUDA device {device_id}: {device_name}",
-            cache_identity=f"cuda-pytorch-{torch.__version__}",
+            cache_identity=f"cuda-pytorch-{torch.__version__}"
+            + ("-fp32" if os.environ.get(FORCE_FP32_ENV) == "1" else ""),
             execution_model_path=model_path.resolve(),
             device_id=device_id,
         )
     if requested == CUDA_GPU_BACKEND:
-        raise RuntimeError("CUDA was selected, but no usable NVIDIA CUDA device is available.")
+        raise RuntimeError("This installation was set up for an NVIDIA graphics card, but none is usable. "
+                           "If the card changed, run the Texture Foundry installer again.")
 
     dml_model = Path(
         os.environ.get(
@@ -213,11 +226,16 @@ def resolve_pbrify_backend(
             "DirectML is unavailable in this Python environment; reinstall Texture Foundry "
             "with the Windows DirectML runtime."
         )
+    from .gpu_adapters import directml_adapter, list_adapters
+
+    adapters = list_adapters()
     if directml_device_id is None:
-        directml_device_id = int(
-            os.environ.get("FFXI_TEXTURE_FOUNDRY_DIRECTML_DEVICE_ID", "0")
-        )
-    adapter_name = os.environ.get("FFXI_TEXTURE_FOUNDRY_DIRECTML_ADAPTER_NAME", "").strip()
+        chosen = directml_adapter(adapters)
+        if chosen is None:
+            raise RuntimeError("No graphics card that can run DirectML was found.")
+        directml_device_id = chosen.index
+    adapter_name = os.environ.get("FFXI_TEXTURE_FOUNDRY_DIRECTML_ADAPTER_NAME", "").strip() or next(
+        (adapter.name for adapter in adapters if adapter.index == directml_device_id), "")
     display = f"DirectML adapter {directml_device_id}"
     if adapter_name:
         display += f": {adapter_name}"
@@ -245,7 +263,7 @@ class PbrifyCleaner:
     ) -> None:
         _load_cuda()
         if not torch.cuda.is_available():
-            raise RuntimeError("CUDA was selected, but no usable NVIDIA CUDA device is available.")
+            raise RuntimeError("This installation was set up for an NVIDIA graphics card, but none is usable.")
         self.workload_policy = gpu_workload_policy(gpu_workload_mode)
         self.device_id = device_id
         _cap_cuda_allocator(device_id)
@@ -254,7 +272,9 @@ class PbrifyCleaner:
         self.descriptor = (
             descriptor if descriptor is not None else ModelLoader().load_from_file(model_path)
         )
-        if self.descriptor.supports_half:
+        if os.environ.get(FORCE_FP32_ENV) == "1":
+            self.dtype = torch.float32
+        elif self.descriptor.supports_half:
             self.dtype = torch.float16
         elif self.descriptor.supports_bfloat16 and torch.cuda.is_bf16_supported():
             self.dtype = torch.bfloat16
@@ -494,7 +514,7 @@ def create_blend50_cleaner(
     _load_cuda()
     if not torch.cuda.is_available():
         raise RuntimeError(
-            "The HDCube3 + TextureDAT2 treatment requires a usable NVIDIA CUDA device."
+            "This installation was set up for an NVIDIA graphics card, but none is usable."
         )
     return Blend50Cleaner(
         PbrifyCleaner(hdcube3_model_path, gpu_workload_mode, device_id=device_id),
@@ -516,12 +536,14 @@ def create_directml_blend50_cleaner(
             device_id=device_id,
             gpu_workload_mode=gpu_workload_mode,
             minimum_input_size=2,
+            bytes_per_pixel=DIRECTML_BYTES_PER_PIXEL["ESRGAN"],
         ),
         DirectMlPbrifyCleaner(
             texturedat2_model_path,
             device_id=device_id,
             gpu_workload_mode=gpu_workload_mode,
             minimum_input_size=16,
+            bytes_per_pixel=DIRECTML_BYTES_PER_PIXEL["DAT"],
         ),
     )
 
@@ -604,8 +626,16 @@ class ArrayInferenceCleaner:
         return [self.upscale_image(source, wrap_padding=wrap_padding) for source in sources]
 
 
+# Every DirectML session alive in this process. A session keeps what its passes allocated, so one model's pool
+# can crowd out another's next texture; a texture that does not fit first asks the others to give theirs back.
+_DIRECTML_SESSIONS: "weakref.WeakSet[DirectMlPbrifyCleaner]" = weakref.WeakSet()
+
+
 class DirectMlPbrifyCleaner(ArrayInferenceCleaner):
     """Run the proven dynamic PBRify ONNX graph through Windows DirectML."""
+
+    bytes_per_pixel: int | None = None
+    pooled_bytes = 0
 
     def __init__(
         self,
@@ -614,31 +644,83 @@ class DirectMlPbrifyCleaner(ArrayInferenceCleaner):
         device_id: int,
         gpu_workload_mode: str = FULL_SPEED_GPU_MODE,
         minimum_input_size: int | None = None,
+        bytes_per_pixel: int | None = None,
     ) -> None:
-        import onnxruntime as ort
-
         if minimum_input_size is not None and minimum_input_size < 1:
             raise ValueError("minimum_input_size must be positive when configured.")
         self.workload_policy = gpu_workload_policy(gpu_workload_mode)
+        self.model_path = model_path
         self.device_id = device_id
         self.minimum_input_size = minimum_input_size
+        # Memory one pass needs per padded input pixel (DIRECTML_BYTES_PER_PIXEL); None: no pre-check.
+        self.bytes_per_pixel = bytes_per_pixel
+        self.session = self._open_session()
+        self.input_name = self.session.get_inputs()[0].name
+        self.output_name = self.session.get_outputs()[0].name
+        _DIRECTML_SESSIONS.add(self)
+
+    def _open_session(self) -> object:
+        import onnxruntime as ort
+
         options = ort.SessionOptions()
         options.enable_mem_pattern = False
         options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        self.session = ort.InferenceSession(
-            model_path,
+        session = ort.InferenceSession(
+            self.model_path,
             sess_options=options,
-            providers=[("DmlExecutionProvider", {"device_id": device_id})],
+            providers=[("DmlExecutionProvider", {"device_id": self.device_id})],
         )
-        if not self.session.get_providers() or self.session.get_providers()[0] != "DmlExecutionProvider":
+        if not session.get_providers() or session.get_providers()[0] != "DmlExecutionProvider":
             raise RuntimeError(
-                f"DirectML adapter {device_id} was not selected: {self.session.get_providers()}"
+                f"DirectML adapter {self.device_id} was not selected: {session.get_providers()}"
             )
-        self.input_name = self.session.get_inputs()[0].name
-        self.output_name = self.session.get_outputs()[0].name
+        # DirectML keeps what a pass allocated for the next one; a new session gives it back.
+        self.pooled_bytes = 0
+        return session
+
+    def release_transient_memory(self) -> None:
+        """Give back the memory DirectML kept from earlier passes (between DAT batches)."""
+        if self.pooled_bytes:
+            self.session = self._open_session()
+
+    def _needed_bytes(self, pixels: int) -> int:
+        return pixels * int(self.bytes_per_pixel or 0) + DIRECTML_FIXED_BYTES
+
+    def texture_memory_fit(
+        self, width: int, height: int, wrap_padding: int
+    ) -> tuple[bool, int, int] | None:
+        """Whether one texture can fit now: (fits, estimated bytes, available bytes).
+
+        DirectML over a card's memory spills into shared memory so slowly that Windows can reset the GPU,
+        so a texture that won't fit is kept original before it runs, never tried.
+        """
+        if self.bytes_per_pixel is None:
+            return None
+        padding = min(wrap_padding, width // 4, height // 4)
+        minimum = self.minimum_input_size or 1
+        needed = self._needed_bytes(max(width + 2 * padding, minimum) * max(height + 2 * padding, minimum))
+        available = self._available_bytes()
+        if available is not None and needed > available:
+            others = [session for session in list(_DIRECTML_SESSIONS) if session is not self and session.pooled_bytes]
+            for session in others:
+                session.release_transient_memory()
+            if others:
+                available = self._available_bytes()
+        return None if available is None else (needed <= available, needed, available)
+
+    def _available_bytes(self) -> int | None:
+        """What this process may use on the card, less what it uses now, plus this session's own reusable pool."""
+        from .gpu_adapters import list_adapters
+
+        adapter = next((item for item in list_adapters() if item.index == self.device_id), None)
+        if adapter is None or adapter.local_budget_bytes is None:
+            return None
+        return adapter.local_budget_bytes - int(adapter.local_usage_bytes or 0) + self.pooled_bytes
 
     def _infer(self, batch: np.ndarray) -> np.ndarray:
-        return self.session.run([self.output_name], {self.input_name: batch})[0]
+        result = self.session.run([self.output_name], {self.input_name: batch})[0]
+        self.pooled_bytes = max(self.pooled_bytes, self._needed_bytes(batch.shape[2] * batch.shape[3]))
+        return result
 
 
 class VulkanCleaner(ArrayInferenceCleaner):
@@ -680,6 +762,8 @@ def create_pbrify_cleaner(
             backend.execution_model_path,
             device_id=backend.device_id or 0,
             gpu_workload_mode=gpu_workload_mode,
+            minimum_input_size=16,  # PBRify is DAT: pad small textures as Spandrel does on CUDA
+            bytes_per_pixel=DIRECTML_BYTES_PER_PIXEL["DAT"],
         )
     raise RuntimeError(f"Unsupported resolved GPU backend: {backend.name}")
 

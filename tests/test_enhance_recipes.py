@@ -101,7 +101,7 @@ def _fake_registry(monkeypatch, tmp_path, healthy=True):
                 raise CustomModelError("Custom model is not executable: corrupt. Revalidate or import it again.")
             return {"id": key, "display_name": "Custom SPAN", "content_sha256": "c" * 64}, custom
     monkeypatch.setattr(model_recipes, "CustomModelRegistry", FakeRegistry)
-    monkeypatch.setattr(model_recipes, "custom_model_cache_identity", lambda row: "custom-identity-" + row["id"])
+    monkeypatch.setattr(model_recipes, "custom_model_cache_identity", lambda row, engine="cuda": "custom-identity-" + row["id"])
     monkeypatch.setattr(model_recipes, "create_custom_model_cleaner", lambda key, **kw: _PathCleaner(custom))
     return custom
 
@@ -160,8 +160,8 @@ def test_custom_recipe_requires_cuda_and_healthy_model(tmp_path, monkeypatch):
     monkeypatch.setattr(upscale, "PbrifyCleaner", _PathCleaner)
     custom = _fake_registry(monkeypatch, tmp_path)
     _PathCleaner.loads = []
-    for backend_name in ("vulkan", "directml"):
-        with pytest.raises(RuntimeError, match="requires the NVIDIA/CUDA runtime"):
+    for backend_name in ("vulkan",):  # CUDA and DirectML run Custom Models; Vulkan never did
+        with pytest.raises(RuntimeError, match="this processing engine can't run"):
             resolve_enhance_treatment(ModelRecipe("builtin:pbrify-v4", "custom-one"), _FakeBackend(backend_name, paths["pbrify"]),
                                       project_root=tmp_path, source_paths=paths, directml_paths=paths)
     assert not _PathCleaner.loads
@@ -298,14 +298,14 @@ def test_custom_recipe_blocks_before_any_gpu_work_off_cuda(tmp_path, monkeypatch
     job_path = _routed_world_job(tmp_path)
     recipes = json.dumps(EnhanceRecipes(everything_else=ModelRecipe("custom-one")).to_dict())
     _PathCleaner.loads = []
-    with pytest.raises(RuntimeError, match="requires the NVIDIA/CUDA runtime"):
+    with pytest.raises(RuntimeError, match="this processing engine can't run"):
         process_job(job_path, model_path=paths["pbrify"], hdcube3_model_path=paths["hdcube3"],
                     texturedat2_model_path=paths["texturedat2"], cache_root=tmp_path / "cache",
                     selected_variant="palette-4x", enhance_recipes=recipes)
     assert not _PathCleaner.loads and not (tmp_path / "cache").exists()
     assert not (tmp_path / "job" / "artifacts" / "process" / "process-report.json").exists()
     # The batch entry blocks the whole run before any DAT is touched, never per-DAT failures.
-    with pytest.raises(RuntimeError, match="requires the NVIDIA/CUDA runtime"), redirect_stdout(io.StringIO()):
+    with pytest.raises(RuntimeError, match="this processing engine can't run"), redirect_stdout(io.StringIO()):
         process_jobs([job_path], model_path=paths["pbrify"], hdcube3_model_path=paths["hdcube3"],
                      texturedat2_model_path=paths["texturedat2"], cache_root=tmp_path / "cache",
                      selected_variant="palette-4x", enhance_recipes=recipes)

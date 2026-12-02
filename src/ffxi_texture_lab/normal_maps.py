@@ -37,6 +37,13 @@ SURFACE_CATEGORIES = {"model", "ship", "ship_f", "tim", "timws"}
 # (upscale.TYPICAL_RESERVED_BYTES_PER_PIXEL).
 MODEL_BYTES = 1_950 * 1024**2
 PASS_BYTES_PER_PIXEL = 4_200
+# Cards that are not NVIDIA run PBRFusion 4 converted to one fp16 ONNX graph through DirectML
+# (scripts/export-normal-map-onnx.py), published as a pinned download. Measured on an RTX 5090 through DirectML
+# (2026-12-01): the model holds 1.88 GiB, and a pass adds 7,000-9,900 bytes per working pixel (384 to 1024), its
+# attention computed in slices; the per-pixel figure is the largest seen, rounded up.
+DIRECTML_GRAPH = "pbrfusion4-depth-fp16.onnx"
+DIRECTML_MODEL_BYTES = 1_950 * 1024**2
+DIRECTML_PASS_BYTES_PER_PIXEL = 10_240
 VIEW_SUFFIXES = (" normal.png", " height.png")
 XIRIS_ROUGHNESS = 107   # 0.42, XIris's median roughness, which its shader treats as no change
 
@@ -109,10 +116,10 @@ def map_size(width: int, height: int, max_side: int = MAX_SIDE) -> tuple[int, in
     return max(4, round(width * s)), max(4, round(height * s))
 
 
-def pass_bytes(width: int, height: int) -> int:
+def pass_bytes(width: int, height: int, bytes_per_pixel: int = PASS_BYTES_PER_PIXEL) -> int:
     """GPU memory one map of this size needs on top of the model: its wrapped picture at the working size."""
     columns, rows = working_size(width + 2 * round(width * WRAP), height + 2 * round(height * WRAP))
-    return columns * rows * PASS_BYTES_PER_PIXEL
+    return columns * rows * bytes_per_pixel
 
 
 class PBRFusion4Depth:
@@ -128,7 +135,7 @@ class PBRFusion4Depth:
         from .upscale import allocator_limit_bytes
 
         if not torch.cuda.is_available():
-            raise RuntimeError("Normal maps need an NVIDIA GPU with CUDA.")
+            raise RuntimeError("This installation was set up for an NVIDIA graphics card, but none is usable.")
         self.torch = torch
         device = torch.device("cuda")
         # Enhance's cap: past it Windows backs CUDA memory with system RAM instead of failing, and the run crawls.
@@ -197,6 +204,64 @@ class PBRFusion4Depth:
 
     def release(self) -> None:
         self.torch.cuda.empty_cache()
+
+
+class DirectMlDepth:
+    """PBRFusion 4 as one fp16 ONNX graph through DirectML, for cards that are not NVIDIA: the same
+    rgb HxWx3 uint8 -> HxW float32 height as PBRFusion4Depth, from the same working size."""
+
+    def __init__(self, graph: Path, device_id: int | None = None) -> None:
+        from .gpu_adapters import directml_adapter
+
+        if device_id is None:
+            adapter = directml_adapter()
+            if adapter is None:
+                raise RuntimeError("No graphics card that can run DirectML was found.")
+            device_id = adapter.index
+        self.graph, self.device_id = graph, device_id
+        self.session = self._open()
+
+    def _open(self) -> object:
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        options.enable_mem_pattern = False
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        session = ort.InferenceSession(str(self.graph), sess_options=options,
+                                       providers=[("DmlExecutionProvider", {"device_id": self.device_id})])
+        if session.get_providers()[0] != "DmlExecutionProvider":
+            raise RuntimeError(f"DirectML adapter {self.device_id} was not selected: {session.get_providers()}")
+        self.pooled = 0   # what DirectML kept from earlier passes, reusable by the next one
+        return session
+
+    def __call__(self, rgb: np.ndarray) -> np.ndarray:
+        import cv2
+        height, width = rgb.shape[:2]
+        size = working_size(width, height)
+        picture = cv2.resize(rgb.astype(np.float32), size).astype(np.float16)
+        x = np.ascontiguousarray(np.transpose(picture, (2, 0, 1))[None]) / 127.5 - 1  # stays fp16, as on CUDA
+        depth = self.session.run(None, {"image": x.astype(np.float16)})[0][0].astype(np.float32)
+        self.pooled = max(self.pooled, size[0] * size[1] * DIRECTML_PASS_BYTES_PER_PIXEL)
+        if not np.isfinite(depth).all():   # fp16 can overflow on some drivers; never write such a map
+            raise RuntimeError("The normal-map model returned an invalid result on this graphics card.")
+        return cv2.resize(depth, (width, height), interpolation=cv2.INTER_CUBIC)
+
+    def fits(self, width: int, height: int) -> bool:
+        """Whether a map of this size fits in what Windows lets this process use, beside the model."""
+        from .gpu_adapters import list_adapters
+
+        adapter = next((item for item in list_adapters() if item.index == self.device_id), None)
+        if adapter is None or adapter.local_budget_bytes is None:
+            return True
+        available = adapter.local_budget_bytes - int(adapter.local_usage_bytes or 0) + self.pooled
+        return pass_bytes(width, height, DIRECTML_PASS_BYTES_PER_PIXEL) <= available
+
+    def release(self) -> None:
+        self.session = self._open()
+
+
+def directml_graph_path(project_root: Path | None = None) -> Path:
+    return (project_root or Path(__file__).resolve().parents[2]) / "models" / "pbrfusion4" / DIRECTML_GRAPH
 
 
 def seamless(full: np.ndarray, pad_rows: int, pad_columns: int) -> np.ndarray:
@@ -358,6 +423,7 @@ def make_normal_maps(
     remake_older: bool = False,
     depth: Callable[[np.ndarray], np.ndarray] | None = None,
     model_path: Path | None = None,
+    engine: str | None = None,
     event: Callable[..., None] = lambda message, **details: None,
     pause_after: Callable[[float], float] = lambda seconds: 0.0,
     max_side: int = MAX_SIDE,
@@ -371,7 +437,9 @@ def make_normal_maps(
     no line, so a later run tries it again. Stopping (killing the process) loses at most the texture being made."""
     import importlib.util
 
-    missing = [name for name in ("cv2", "diffusers", "transformers") if importlib.util.find_spec(name) is None]
+    engine = engine or active_engine()
+    needed = ("cv2", "onnxruntime") if engine == "directml" else ("cv2", "diffusers", "transformers")
+    missing = [name for name in needed if importlib.util.find_spec(name) is None]
     if missing:
         raise RuntimeError(f"Normal maps need Python packages this installation doesn't have: {', '.join(missing)}. "
                            "Run the Texture Foundry installer again.")
@@ -415,7 +483,8 @@ def make_normal_maps(
                     rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
                 if depth is None:   # (a missing model or GPU stops the whole run here)
                     event("Loading the normal-map model (about a minute)…", phase="normal-maps")
-                    depth = PBRFusion4Depth(model_path or default_model_path())
+                    depth = (DirectMlDepth(model_path or default_directml_graph()) if engine == "directml"
+                             else PBRFusion4Depth(model_path or default_model_path()))
                 if not getattr(depth, "fits", lambda w, h: True)(*size):
                     counts["too_large"] += 1   # no line: more memory, or more of it free, makes it later
                     complete = False
@@ -607,6 +676,22 @@ def status(root: Path) -> dict:
             older += row.get("recipe") != MAP_TYPES[map_type]
     size = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
     return {"maps": made, "older": older, "bytes": size}
+
+
+def active_engine() -> str:
+    """CUDA or DirectML: the build this installation was set up for, unless a developer override says otherwise."""
+    from .inference_settings import read_settings
+
+    return read_settings(Path(__file__).resolve().parents[2])[0]
+
+
+def default_directml_graph() -> Path:
+    path = directml_graph_path()
+    if not path.is_file() or not path.with_name(path.name + ".data").is_file():
+        raise FileNotFoundError(
+            "The normal-map model isn't downloaded yet. Tick Make normal maps again to download it, or run: "
+            ".venv\\Scripts\\python.exe -m ffxi_texture_lab.download_models --only normal-maps")
+    return path
 
 
 def default_model_path() -> Path:

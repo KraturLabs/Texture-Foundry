@@ -6,7 +6,8 @@
     "catalog_bootstrap",
     "download_models",
     "environment_check",
-    "extract_dat"
+    "extract_dat",
+    "onnx_export"
   ],
   "modules": [
     "__init__.py",
@@ -24,6 +25,7 @@
     "eligibility.py",
     "environment_check.py",
     "extract_dat.py",
+    "gpu_adapters.py",
     "gpu_capacity.py",
     "gpu_workload.py",
     "indexed_quantization.py",
@@ -33,6 +35,7 @@
     "model_recipes.py",
     "ncnn_vulkan.py",
     "normal_maps.py",
+    "onnx_export.py",
     "policy_routing.py",
     "texture_encode.py",
     "texture_review_template.py",

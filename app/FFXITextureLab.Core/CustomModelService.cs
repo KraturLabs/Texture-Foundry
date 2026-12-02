@@ -130,6 +130,7 @@ public sealed class CustomModelService
         "unsupported-channels" or "unsupported-purpose" or "unsupported-contract" or "unsupported-image-contract" =>
             "This model isn’t compatible with Texture Foundry. A 4× RGB image model is required.",
         "load-or-inference-failed" => "This model isn’t compatible with Texture Foundry. The file could not be read or checked safely.",
+        "unsupported-on-this-card" => "This model can’t run on this graphics card. It works with an NVIDIA graphics card.",
         _ => "This model isn’t compatible with Texture Foundry. It could not be verified."
     };
 
@@ -146,7 +147,7 @@ public sealed class CustomModelService
         start.Environment["PYTHONPATH"] = Path.Combine(_projectRoot, "src");
         start.Environment.Remove("PYTHONHOME");
         start.Environment["PYTHONNOUSERSITE"] = "1";
-        start.Environment["FFXI_TEXTURE_FOUNDRY_GPU_BACKEND"] = "cuda";
+        start.Environment["FFXI_TEXTURE_FOUNDRY_GPU_BACKEND"] = "auto";
         start.ArgumentList.Add("-m");
         start.ArgumentList.Add("ffxi_texture_lab.custom_models");
         if (_registryRoot is not null)

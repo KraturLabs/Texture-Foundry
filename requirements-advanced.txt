@@ -1,7 +1,6 @@
-# Required NVIDIA/CUDA inference stack for the packaged runtime. Application pins are installed
-# separately from bundled wheels; torch/torchvision come from https://download.pytorch.org/whl/cu130.
-torch==2.13.0+cu130
-torchvision==0.28.0+cu130
+# Model stack shared by both builds (Custom Models, the built-in PyTorch models, normal maps). Application
+# pins are installed separately from bundled wheels; PyTorch itself is pinned per build in
+# requirements-cuda.txt (NVIDIA) and requirements-directml.txt (every other card).
 safetensors==0.8.0
 spandrel==0.4.2
 einops==0.8.2

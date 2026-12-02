@@ -4,12 +4,13 @@ using System.Text.Json.Nodes;
 
 namespace FFXITextureLab.Core;
 
-/// <summary>Owner of config/inference.local.json: the CUDA processing session every worker
-/// inherits, plus the persistent Enhance model recipes stored beside it. Absent or "auto" means
-/// CUDA; explicit Vulkan/DirectML values remain developer-only selections with no fallback.</summary>
+/// <summary>Owner of config/inference.local.json: the processing session every worker inherits, plus the
+/// persistent Enhance model recipes stored beside it. Absent or "auto" means the build setup installed (CUDA
+/// for NVIDIA cards, DirectML for other cards), which the worker reads from its own environment; explicit
+/// cuda/directml/vulkan values remain developer-only selections with no fallback.</summary>
 public sealed class ProcessingEngineSettings
 {
-    public const string DefaultBackend = "cuda";
+    public const string DefaultBackend = "auto";
     private readonly string _root;
     private string SettingsPath => Path.Combine(_root, "config", "inference.local.json");
     public string SessionBackend { get; }
@@ -29,7 +30,7 @@ public sealed class ProcessingEngineSettings
 
     private static string Normalize(string backend) => backend.Trim().ToLowerInvariant() switch
     {
-        "auto" => DefaultBackend, "cuda" => "cuda", "vulkan" => "vulkan", "directml" => "directml",
+        "auto" => "auto", "cuda" => "cuda", "vulkan" => "vulkan", "directml" => "directml",
         _ => throw new InvalidDataException("Unknown processing engine in inference settings.")
     };
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ffxi-texture-lab"
-version = "1.0.0"
+version = "1.1.0"
 description = "Non-destructive FFXI texture restoration and validated DAT tooling"
 requires-python = ">=3.11"
 

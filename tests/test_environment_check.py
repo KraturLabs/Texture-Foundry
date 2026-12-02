@@ -7,17 +7,21 @@ import sys
 from importlib import metadata
 from pathlib import Path
 
-from ffxi_texture_lab import environment_check
+import pytest
+
+from ffxi_texture_lab import environment_check, inference_settings, onnx_export
 
 
-def test_package_check_accepts_exact_pins_and_reports_drift(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["cuda", "directml"])
+def test_package_check_accepts_exact_pins_and_reports_drift(tmp_path: Path, monkeypatch, engine: str) -> None:
+    monkeypatch.setattr(inference_settings, "installed_engine", lambda: engine)
     (tmp_path / "requirements.txt").write_text("Pillow==12.3.0\nnumpy==2.5.2\n", encoding="utf-8")
     versions = {
         "Pillow": "12.3.0",
         "numpy": "2.5.2",
-        "torch": environment_check.EXPECTED_TORCH,
-        "torchvision": environment_check.EXPECTED_TORCHVISION,
-        "ffxi-texture-lab": "1.0.0",
+        "torch": environment_check.EXPECTED_TORCH[engine],
+        "torchvision": environment_check.EXPECTED_TORCHVISION[engine],
+        "ffxi-texture-lab": "1.1.0",
     }
 
     assert environment_check.package_mismatches(tmp_path, versions.__getitem__) == []
@@ -99,7 +103,7 @@ def test_collect_environment_reports_a_ready_current_runtime(tmp_path: Path, mon
         "_torch_details",
         lambda: (
             {
-                "torch": environment_check.EXPECTED_TORCH,
+                "torch": environment_check.EXPECTED_TORCH["cuda"],
                 "cuda_runtime": "13.0",
                 "cuda_available": True,
                 "gpu": "Test GPU",
@@ -143,22 +147,10 @@ def test_collect_environment_accepts_complete_directml_routed_model_set(
     texconv.parent.mkdir(parents=True)
     texconv.write_bytes(b"texconv")
 
-    for size_name, hash_name, payload in (
-        ("EXPECTED_PBRIFY_SIZE", "EXPECTED_PBRIFY_SHA256", b"pbrify-cuda"),
-        ("EXPECTED_DIRECTML_MODEL_SIZE", "EXPECTED_DIRECTML_MODEL_SHA256", b"pbrify-dml"),
-        (
-            "EXPECTED_HDCUBE3_DIRECTML_MODEL_SIZE",
-            "EXPECTED_HDCUBE3_DIRECTML_MODEL_SHA256",
-            b"hdcube-dml",
-        ),
-        (
-            "EXPECTED_TEXTUREDAT2_DIRECTML_MODEL_SIZE",
-            "EXPECTED_TEXTUREDAT2_DIRECTML_MODEL_SHA256",
-            b"texturedat-dml",
-        ),
-    ):
-        monkeypatch.setattr(environment_check, size_name, len(payload))
-        monkeypatch.setattr(environment_check, hash_name, hashlib.sha256(payload).hexdigest())
+    monkeypatch.setattr(environment_check, "EXPECTED_PBRIFY_SIZE", len(b"pbrify-cuda"))
+    monkeypatch.setattr(environment_check, "EXPECTED_PBRIFY_SHA256", hashlib.sha256(b"pbrify-cuda").hexdigest())
+    # The graphs are converted on the PC; their conversion record decides, not a fixed hash.
+    monkeypatch.setattr(onnx_export, "graph_ready", lambda _source, graph: graph.is_file())
     monkeypatch.setattr(
         environment_check,
         "EXPECTED_TEXCONV_SHA256",
@@ -171,7 +163,7 @@ def test_collect_environment_accepts_complete_directml_routed_model_set(
         "_torch_details",
         lambda: (
             {
-                "torch": environment_check.EXPECTED_TORCH,
+                "torch": environment_check.EXPECTED_TORCH["directml"],
                 "cuda_runtime": None,
                 "cuda_available": False,
                 "gpu": None,

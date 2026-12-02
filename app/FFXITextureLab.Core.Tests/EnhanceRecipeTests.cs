@@ -43,14 +43,14 @@ public class EnhanceRecipeTests
         try
         {
             var settings = new ProcessingEngineSettings(root);
-            Assert.Equal("cuda", settings.SessionBackend);
+            Assert.Equal("auto", settings.SessionBackend);
             Assert.Equal(EnhanceRecipes.Default, settings.ReadEnhanceRecipes());
             var custom = new EnhanceRecipes(new ModelRecipe("builtin:texturedat2"), new ModelRecipe("custom-abc", "builtin:hdcube3"));
             settings.SaveEnhanceRecipes(custom);
             Assert.Equal(custom, settings.ReadEnhanceRecipes());
             // The saved recipes are what Enhance runs; nothing substitutes Default because of an engine.
             var restarted = new ProcessingEngineSettings(root);
-            Assert.Equal("cuda", restarted.SessionBackend);
+            Assert.Equal("auto", restarted.SessionBackend);
             Assert.Equal(custom, restarted.ReadEnhanceRecipes());
             Assert.True(custom.UsesCustomModels);
             restarted.SaveEnhanceRecipes(EnhanceRecipes.Default);

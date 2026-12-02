@@ -241,3 +241,52 @@ def test_capacity_counts_textures_a_card_cannot_take() -> None:
     # A 4x map of either surface texture works at PBRFusion's full 1024 working size; effects get no map.
     assert six["normalMapsTooLarge"]["4"] == 2 and eight["normalMapsTooLarge"]["4"] == 0
     assert capacity(4 * 1024**3, textures)["normalMapsTooLarge"]["2"] == 2
+    # DirectML needs several times more per pixel: on an 8 GB budget a 1024x1024 texture is out, 256 fits.
+    assert capacity(8 * 1024**3, textures, "directml")["enhanceTooLarge"] == 1
+    assert capacity(8 * 1024**3, textures[1:], "directml")["enhanceTooLarge"] == 0
+
+
+def _stand_in_graph(path: Path, *, broken: bool = False) -> Path:
+    """A tiny graph with the real one's contract: (1, 3, H, W) fp16 picture in -1..1 -> (1, H, W) float32 height."""
+    onnx = pytest.importorskip("onnx")
+    from onnx import TensorProto, helper, numpy_helper
+
+    nodes = [helper.make_node("Cast", ["image"], ["wide"], to=TensorProto.FLOAT),
+             helper.make_node("ReduceMean", ["wide"], ["mean"], axes=[1], keepdims=0),
+             helper.make_node("Div" if broken else "Mul", ["mean", "factor"], ["height"])]
+    factor = numpy_helper.from_array(np.array(0.0 if broken else 0.5, dtype=np.float32), "factor")
+    graph = helper.make_graph(nodes, "stand-in", [helper.make_tensor_value_info("image", TensorProto.FLOAT16, [1, 3, None, None])],
+                              [helper.make_tensor_value_info("height", TensorProto.FLOAT, [1, None, None])], [factor])
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)]), path)
+    return path
+
+
+def _require_directml() -> int:
+    ort = pytest.importorskip("onnxruntime")
+    from ffxi_texture_lab.gpu_adapters import directml_adapter
+
+    adapter = directml_adapter()
+    if "DmlExecutionProvider" not in ort.get_available_providers() or adapter is None:
+        pytest.skip("DirectML is not available on this PC")
+    return adapter.index
+
+
+def test_directml_depth_keeps_the_cuda_contract(tmp_path: Path) -> None:
+    from ffxi_texture_lab.normal_maps import DirectMlDepth
+
+    depth = DirectMlDepth(_stand_in_graph(tmp_path / "graph.onnx"), _require_directml())
+    rgb = np.zeros((24, 40, 3), dtype=np.uint8)
+    rgb[:, 20:] = 255
+    height = depth(rgb)
+    assert height.shape == (24, 40) and height.dtype == np.float32
+    # The picture reaches the graph as -1..1 and comes back at the texture's own size.
+    assert height[:, :16].max() < -0.45 and height[:, 24:].min() > 0.45
+    assert depth.fits(64, 64)
+
+
+def test_directml_depth_refuses_an_invalid_result(tmp_path: Path) -> None:
+    from ffxi_texture_lab.normal_maps import DirectMlDepth
+
+    depth = DirectMlDepth(_stand_in_graph(tmp_path / "graph.onnx", broken=True), _require_directml())
+    with pytest.raises(RuntimeError, match="invalid result"):
+        depth(np.full((16, 16, 3), 128, dtype=np.uint8))

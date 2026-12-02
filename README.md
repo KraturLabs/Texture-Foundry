@@ -7,9 +7,11 @@ into texture packs that load through [XIPivot](https://github.com/HealsCodes/XIP
 zones, characters and gear you care about, choose how you want them to look, and play. Your
 original game files are never changed, and you can go back to the original textures at any time.
 
-### [⬇ Download Texture Foundry 1.0.0](https://github.com/KraturLabs/Texture-Foundry/releases/latest)
+### [⬇ Download Texture Foundry 1.1.0](https://github.com/KraturLabs/Texture-Foundry/releases/latest)
 
-For Windows 11 with an NVIDIA graphics card. See [Requirements](#requirements) and [Install](#install).
+For Windows 11 with an NVIDIA graphics card, or an AMD one as a preview (new in 1.1.0). See
+[Requirements](#requirements) and [Install](#install), or [Updating](#updating-from-an-earlier-version) if
+you already use it.
 
 ![An original Bastok wall texture next to the same texture enhanced at 4x](docs/assets/screenshots/before-after-brick-wall.png)
 
@@ -32,11 +34,18 @@ For Windows 11 with an NVIDIA graphics card. See [Requirements](#requirements) a
 ## Requirements
 
 - Windows 11, 64-bit
-- An NVIDIA graphics card with a current driver. Enhancement runs on CUDA; other graphics cards
-  aren't supported yet. 8 GB of video memory or more is recommended, and the Enhance page tells
-  you if your card is too small for any of the game's textures.
-- About 3 GB of free space for the one-time setup download, plus room for your enhanced textures
-  (4x uses the most)
+- A graphics card with a current driver:
+  - **NVIDIA:** enhancement runs on CUDA. 8 GB of video memory or more is recommended, and the
+    Enhance page tells you if your card is too small for any of the game's textures.
+  - **AMD (preview), including the graphics built into AMD processors:** enhancement, Custom Models
+    and normal maps run through DirectML. Results match NVIDIA's full-precision output within 5 colour
+    levels (usually 2), closer than NVIDIA's own faster mode comes to it.
+    DirectML needs several times more video memory for large textures, so on an 8 GB card about 1 % of
+    the game's textures (mostly 512×512 ones) stay original; the Enhance page tells you how many.
+    Processor graphics work but are much slower.
+  - Other DirectX 12 cards, such as Intel, use the AMD path but haven't been tested.
+- Free space for the one-time setup download (about 3 GB for NVIDIA, under 1 GB for other cards),
+  plus room for your enhanced textures (4x uses the most)
 - An installed copy of FFXI
 - [XIPivot](https://github.com/HealsCodes/XIPivot) for Ashita or Windower, to see the textures in game
 
@@ -47,8 +56,10 @@ Python, .NET and the upscaling models come with the download; you don't need to 
 1. Download the latest zip from the [Releases page](https://github.com/KraturLabs/Texture-Foundry/releases/latest).
 2. Extract the whole folder somewhere permanent, for example `C:\Games\Texture Foundry`. Keep the
    path short (100 characters at most) and keep the folder: your enhanced textures live inside it.
-3. With an Internet connection, double-click **Install FFXI Texture Foundry.cmd**. It checks for an
-   NVIDIA card, downloads the NVIDIA/CUDA runtime (about 3 GB) and creates a desktop shortcut.
+3. With an Internet connection, double-click **Install FFXI Texture Foundry.cmd**. It finds your
+   graphics card, downloads the runtime for it (the NVIDIA/CUDA runtime is about 3 GB) and creates a
+   desktop shortcut. On other cards it also converts the built-in models for DirectML, which takes a
+   few minutes.
 4. Open **FFXI Texture Foundry** from the desktop.
 
 Texture Foundry isn't code-signed, so Windows may warn you when you start the installer. If it says
@@ -58,6 +69,17 @@ desktop without these warnings.
 
 If setup reports a problem, fix it and run the installer again. It only rebuilds its own runtime
 and never touches your enhanced textures.
+
+### Updating from an earlier version
+
+Your enhanced textures live in the folder you installed into, so update that folder instead of
+starting a new one:
+
+1. Close Texture Foundry.
+2. Extract the new zip anywhere, open the folder inside it, select everything and copy it into your
+   existing Texture Foundry folder. Choose **Replace the files in the destination**.
+3. Double-click **Install FFXI Texture Foundry.cmd** again. It sets up the new version's runtime; your
+   Library, packs and XIPivot connections stay as they are.
 
 ## How to use it
 
@@ -212,7 +234,9 @@ packs you make are built from Square Enix's textures.
 
 ## For developers
 
-You need Windows 11, Git, 64-bit Python 3.13, the .NET 10 SDK and an NVIDIA card.
+You need Windows 11, Git, 64-bit Python 3.13, the .NET 10 SDK and an NVIDIA card. Release packages
+also run on other cards through DirectML; see `requirements-directml.txt` and
+`src/ffxi_texture_lab/onnx_export.py`.
 
 ```powershell
 .\scripts\setup.ps1 -Models current -DownloadTexconv

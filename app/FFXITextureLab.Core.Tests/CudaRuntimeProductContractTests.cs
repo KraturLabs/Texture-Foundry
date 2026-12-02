@@ -70,11 +70,11 @@ public sealed class CudaRuntimeProductContractTests
         }
         Assert.Contains("ResolvePython(_projectRoot)", File.ReadAllText(Path.Combine(core, "PythonWorker.cs")), StringComparison.Ordinal);
         Assert.Contains("ResolvePython(_projectRoot)", File.ReadAllText(Path.Combine(core, "CustomModelService.cs")), StringComparison.Ordinal);
-        Assert.Equal("cuda", ProcessingEngineSettings.DefaultBackend);
+        Assert.Equal("auto", ProcessingEngineSettings.DefaultBackend);
     }
 
     [Fact]
-    public void PackagedRuntimeIsOneCudaEnvironment()
+    public void PackagedRuntimeInstallsOneBuildChosenFromTheCard()
     {
         var scripts = Path.Combine(Repository(), "scripts");
         var environment = File.ReadAllText(Path.Combine(scripts, "PackagedEnvironment.cs"));
@@ -84,10 +84,15 @@ public sealed class CudaRuntimeProductContractTests
         var setup = File.ReadAllText(Path.Combine(scripts, "setup-runtime.ps1"));
         Assert.Contains("Win32_VideoController", setup, StringComparison.Ordinal);
         Assert.True(setup.IndexOf("Win32_VideoController", StringComparison.Ordinal) < setup.IndexOf("download.pytorch.org", StringComparison.Ordinal));
-        Assert.Contains("$env:FFXI_TEXTURE_FOUNDRY_GPU_BACKEND = 'cuda'", setup, StringComparison.Ordinal);
+        // NVIDIA cards get the CUDA build and every other card DirectML, whose graphs are converted on the PC.
+        Assert.Contains("requirements-cuda.txt", setup, StringComparison.Ordinal);
+        Assert.Contains("requirements-directml.txt", setup, StringComparison.Ordinal);
+        Assert.Contains("ffxi_texture_lab.onnx_export --built-ins", setup, StringComparison.Ordinal);
+        Assert.DoesNotContain("$env:FFXI_TEXTURE_FOUNDRY_GPU_BACKEND = 'cuda'", setup, StringComparison.Ordinal);
         Assert.DoesNotContain("Standard runtime contains optional inference packages", setup, StringComparison.Ordinal);
         var publisher = File.ReadAllText(Path.Combine(scripts, "publish-user-release.ps1"));
-        Assert.Contains("defaultProcessing = 'cuda'", publisher, StringComparison.Ordinal);
+        Assert.Contains("defaultProcessing = 'auto'", publisher, StringComparison.Ordinal);
+        Assert.Contains("converted model graphs must not ship", publisher, StringComparison.Ordinal);
         Assert.DoesNotContain("tf-ncnn.exe", publisher, StringComparison.Ordinal);
         Assert.DoesNotContain("VcRedistRoot", publisher, StringComparison.Ordinal);
         Assert.DoesNotContain("Advanced Model Support", publisher, StringComparison.Ordinal);

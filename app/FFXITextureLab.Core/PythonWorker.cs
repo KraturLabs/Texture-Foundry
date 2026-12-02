@@ -703,9 +703,16 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
         }
     }
 
-    public string NormalMapModelPath => Path.Combine(_projectRoot, "models", "pbrfusion4", "PBRFusion4.safetensors");
+    /// <summary>Installations for cards that are not NVIDIA (DirectML) convert the built-in models at setup, which
+    /// leaves this record; their normal maps use PBRFusion 4 converted to a DirectML graph.</summary>
+    public bool UsesDirectMl => File.Exists(Path.Combine(_projectRoot, "models", "pbrify", "4x-PBRify_UpscalerV4-directml-opset17.onnx.json"));
 
-    /// <summary>Downloads the pinned 4.3 GB PBRFusion 4 model and checks its hash.</summary>
+    /// <summary>The normal-map model's main file: PBRFusion 4 itself (CUDA) or its converted weights (DirectML).</summary>
+    public string NormalMapModelPath => UsesDirectMl
+        ? Path.Combine(_projectRoot, "models", "pbrfusion4", "pbrfusion4-depth-fp16.onnx.data")
+        : Path.Combine(_projectRoot, "models", "pbrfusion4", "PBRFusion4.safetensors");
+
+    /// <summary>Downloads the pinned normal-map model (4.3 GB, or 1.9 GB converted for DirectML) and checks its hash.</summary>
     public Task DownloadNormalMapModelAsync(IProgress<string>? progress, CancellationToken cancellationToken) =>
         RunWorkerAsync(["-m", "ffxi_texture_lab.app_worker", "normal-maps-download"], progress, cancellationToken);
 

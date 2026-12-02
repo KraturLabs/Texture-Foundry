@@ -194,3 +194,31 @@ def test_other_cleaner_failures_still_fail_the_file(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="model file is corrupt"):
         _process(tmp_path, job_path, model, BrokenCleaner())
+
+
+def test_a_dat_with_a_texture_kept_for_memory_still_builds_with_it_original(tmp_path: Path) -> None:
+    from ffxi_texture_lab.app_worker import build_job
+    from ffxi_texture_lab.extract_dat import scan_texture_blocks
+
+    job_path, model = _job(tmp_path)
+    cleaner = DoomedCleaner(_source_pixels(tmp_path, job_path, model)["floor"])
+    with redirect_stdout(io.StringIO()):
+        report = process_job(job_path, model_path=model, cleaner_factory=lambda _path: cleaner,
+                             cache_root=tmp_path / "cache", selected_variant="palette", direct_build=True)
+    assert _names(report["kept_original_for_gpu_memory"]) == ["floor"]
+    texconv = Path(__file__).resolve().parents[1] / "tools" / "texconv.exe"
+    if not texconv.is_file():
+        pytest.skip("texconv.exe is not downloaded")
+
+    with redirect_stdout(io.StringIO()):
+        built = build_job(job_path, variant="palette", texconv_path=texconv, direct_build=True)
+    assert built["validation_passed"]
+    source = (tmp_path / "game" / "ROM" / "1" / "35.DAT").read_bytes()
+    output = Path(str(built["output_dat"])).read_bytes()
+    original = {row.texture_name.rstrip("\0"): row for row in scan_texture_blocks(source)}
+    rebuilt = {row.texture_name.rstrip("\0"): row for row in scan_texture_blocks(output)}
+    floor, kept = original["floor"], rebuilt["floor"]
+    # The kept texture is byte-for-byte the original, and the others were enhanced.
+    assert (source[floor.block_offset:floor.block_offset + floor.block_size]
+            == output[kept.block_offset:kept.block_offset + kept.block_size])
+    assert rebuilt["wall"].width == 2 * original["wall"].width

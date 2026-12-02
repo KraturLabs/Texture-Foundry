@@ -92,7 +92,10 @@ public partial class LibraryWindow
                 this,
                 "Download the normal-map model?",
                 "Normal maps are made by PBRFusion 4, an AI model (Apache-2.0 licence) that is downloaded once: " +
-                "about 4.3 GB from Hugging Face. Texture Foundry checks it against its known fingerprint before using it.",
+                (_pythonWorker.UsesDirectMl
+                    ? "about 1.9 GB, converted for this graphics card, from Texture Foundry’s GitHub releases. "
+                    : "about 4.3 GB from Hugging Face. ") +
+                "Texture Foundry checks it against its known fingerprint before using it.",
                 "Download and start",
                 FoundryMessageKind.Information,
                 "Not now"))

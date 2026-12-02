@@ -73,6 +73,19 @@ NORMAL_MAP_MODEL = DownloadSpec(
     sha256="83c53a5566bc7c114f17fb15baac14cc6a1f7b40cd16f72a41da5aa43c065609",
 )
 
+# Cards that are not NVIDIA (DirectML) use PBRFusion 4 converted to one fp16 ONNX graph by
+# scripts/export-normal-map-onnx.py (Apache-2.0 allows redistributing it with its notice), published on
+# Texture Foundry's own GitHub release so low-end PCs need not convert the 4.3 GB original themselves.
+NORMAL_MAP_RELEASE = "https://github.com/KraturLabs/Texture-Foundry/releases/download/models-1"
+NORMAL_MAP_DIRECTML_FILES = (
+    DownloadSpec(filename="pbrfusion4-depth-fp16.onnx", url=f"{NORMAL_MAP_RELEASE}/pbrfusion4-depth-fp16.onnx",
+                 size=4_213_957,
+                 sha256="e3d4a07cf81be8d900b5a59e32069c698d995e879a3fc456574ab4175000639a"),
+    DownloadSpec(filename="pbrfusion4-depth-fp16.onnx.data",
+                 url=f"{NORMAL_MAP_RELEASE}/pbrfusion4-depth-fp16.onnx.data", size=1_902_854_656,
+                 sha256="5113423d1b5fb7acef5cf1434d2a67df6a48f17f8da1dba98792f4a3b085895f"),
+)
+
 SDXL_REPO = "stabilityai/stable-diffusion-xl-base-1.0"
 SDXL_REVISION = "462165984030d82259a11f4367a4eed129e94a7b"
 
@@ -197,25 +210,33 @@ def resume_download(url: str, temporary: Path, size: int, progress=None) -> None
                     progress(min(done, size), size)
 
 
-def download_normal_map_model(project_root: Path, progress=None) -> Path:
-    """PBRFusion 4 into models/pbrfusion4, checked against its pinned size and SHA-256. An interrupted download
-    resumes where it stopped. progress(done, total) is called as bytes arrive."""
-    spec = NORMAL_MAP_MODEL
-    target = project_root / "models" / "pbrfusion4" / spec.filename
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if not (target.is_file() and target.stat().st_size == spec.size and sha256(target) == spec.sha256):
-        temporary = target.with_suffix(f"{target.suffix}.download")
-        print(f"Downloading PBRFusion 4 (4.3 GB, Apache-2.0) to {target}")
-        resume_download(spec.url, temporary, spec.size, progress)
-        try:
-            validate_file(temporary, spec.size, spec.sha256)
-        except RuntimeError:
-            temporary.unlink()   # (a damaged download starts over next time rather than resuming)
-            raise
-        temporary.replace(target)
-    validate_file(target, spec.size, spec.sha256)
-    print(f"{spec.filename} SHA-256: {spec.sha256}")
-    return target
+def download_normal_map_model(project_root: Path, progress=None, engine: str | None = None) -> Path:
+    """The normal-map model into models/pbrfusion4, checked against its pinned size and SHA-256: PBRFusion 4
+    itself for CUDA, or its DirectML graph (two files) for other cards. An interrupted download resumes where it
+    stopped. progress(done, total) is called as bytes arrive, over all files."""
+    if engine is None:
+        from .inference_settings import read_settings
+        engine = read_settings(project_root)[0]
+    specs = NORMAL_MAP_DIRECTML_FILES if engine == "directml" else (NORMAL_MAP_MODEL,)
+    total, before = sum(spec.size for spec in specs), 0
+    for spec in specs:
+        target = project_root / "models" / "pbrfusion4" / spec.filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not (target.is_file() and target.stat().st_size == spec.size and sha256(target) == spec.sha256):
+            temporary = target.with_name(f"{target.name}.download")
+            print(f"Downloading {spec.filename} ({spec.size / 1e9:.1f} GB, Apache-2.0) to {target}")
+            resume_download(spec.url, temporary, spec.size,
+                            None if progress is None else lambda done, _size, before=before: progress(before + done, total))
+            try:
+                validate_file(temporary, spec.size, spec.sha256)
+            except RuntimeError:
+                temporary.unlink()   # (a damaged download starts over next time rather than resuming)
+                raise
+            temporary.replace(target)
+        validate_file(target, spec.size, spec.sha256)
+        print(f"{spec.filename} SHA-256: {spec.sha256}")
+        before += spec.size
+    return project_root / "models" / "pbrfusion4" / specs[0].filename
 
 
 def download_sdxl(project_root: Path) -> None:

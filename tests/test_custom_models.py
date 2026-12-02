@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import json
 import subprocess
@@ -289,3 +290,94 @@ import ffxi_texture_lab.custom_models
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def _tiny_model(tmp_path: Path, architecture: str) -> Path:
+    import torch
+
+    if architecture == "SPAN":
+        from spandrel.architectures.SPAN import SPAN
+        model = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=4)
+    else:
+        from spandrel.architectures.DAT import DAT
+        model = DAT(img_size=16, in_chans=3, embed_dim=32, split_size=[2, 4], depth=[1], num_heads=[2],
+                    expansion_factor=2, upscale=4, upsampler="pixelshuffledirect")
+    torch.manual_seed(0)
+    path = tmp_path / f"tiny-{architecture.lower()}.pth"
+    torch.save(model.state_dict(), path)
+    return path
+
+
+def _require_directml() -> None:
+    ort = pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnx")
+    from ffxi_texture_lab.gpu_adapters import directml_adapter
+
+    if "DmlExecutionProvider" not in ort.get_available_providers() or directml_adapter() is None:
+        pytest.skip("DirectML is not available on this PC")
+
+
+@pytest.mark.parametrize("architecture", ["SPAN", "DAT"])
+def test_directml_import_converts_the_model_and_runs_it_like_pytorch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, architecture: str
+) -> None:
+    _require_directml()
+    import numpy as np
+    import torch
+    from PIL import Image
+    from spandrel import ModelLoader
+
+    from ffxi_texture_lab.onnx_export import graph_ready
+
+    source = _tiny_model(tmp_path, architecture)
+    monkeypatch.setenv("FFXI_TEXTURE_FOUNDRY_GPU_BACKEND", "directml")
+    registry = custom_models.CustomModelRegistry(tmp_path / "registry")
+    record = registry.import_model(source)
+    managed = Path(registry.inspect(record["id"])["managed_path"])
+    graph = custom_models.directml_graph_path(managed)
+    assert graph_ready(managed, graph)
+
+    cleaner = custom_models.create_custom_model_cleaner(
+        record["id"], root=tmp_path / "registry", gpu_workload_mode="full-speed")
+    yy, xx = np.mgrid[0:12, 0:20]
+    picture = np.stack(((xx * 13) % 256, (yy * 21) % 256, ((xx + yy) * 7) % 256), axis=2).astype(np.uint8)
+    actual = np.asarray(cleaner.upscale_image(Image.fromarray(picture, "RGB")).convert("RGB"), dtype=np.int16)
+    descriptor = ModelLoader().load_from_file(source)
+    descriptor.to(device="cpu", dtype=torch.float32)
+    descriptor.model.eval()
+    with torch.inference_mode():
+        expected = descriptor(torch.from_numpy(picture / 255.0).permute(2, 0, 1)[None].float())
+    expected = (expected[0].permute(1, 2, 0).clamp(0, 1).numpy() * 255.0).astype(np.uint8).astype(np.int16)
+    assert actual.shape == expected.shape and np.abs(actual - expected).max() <= 1
+
+    registry.remove(record["id"])
+    assert not graph.exists() and not managed.exists()
+
+
+def test_directml_import_refuses_a_model_it_cannot_convert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("spandrel")
+    source = _tiny_model(tmp_path, "SPAN")
+    monkeypatch.setenv("FFXI_TEXTURE_FOUNDRY_GPU_BACKEND", "directml")
+
+    def fail(_path, _descriptor=None):
+        raise RuntimeError("an operation DirectML lacks")
+
+    monkeypatch.setattr(custom_models, "ensure_directml_graph", fail)
+    registry = custom_models.CustomModelRegistry(tmp_path / "registry")
+    with pytest.raises(custom_models.ModelCompatibilityError) as raised:
+        registry.import_model(source)
+    assert raised.value.result.code == "unsupported-on-this-card"
+    assert "DirectML" in str(raised.value)
+    assert registry.list_models() == [] and not any((tmp_path / "registry").rglob("*.pth"))
+
+
+def test_validation_stays_fresh_when_torch_reports_a_local_build_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PyPI's CPU PyTorch (the DirectML build) is package 2.13.0 but reports torch.__version__ "2.13.0+cpu"."""
+    import torch
+
+    monkeypatch.setattr(torch, "__version__", "9.9.9+cpu")
+    registry = custom_models.CustomModelRegistry(tmp_path / "registry")
+    record = registry.import_model(_tiny_model(tmp_path, "SPAN"))
+    assert record["torch_version"] == importlib.metadata.version("torch")
+    assert registry.inspect(record["id"])["validation_fresh"]
+    custom_models.load_installed_descriptor(record["id"], tmp_path / "registry")

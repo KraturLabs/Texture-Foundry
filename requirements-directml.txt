@@ -1,0 +1,10 @@
+# DirectML build (every card that is not NVIDIA): ONNX Runtime with DirectML runs the models; the CPU PyTorch
+# from PyPI only imports Custom Models and, with onnx, converts models to DirectML graphs on this PC.
+# Installed with --no-deps; their other dependencies are pinned in requirements.txt and requirements-advanced.txt.
+onnxruntime-directml==1.24.4
+flatbuffers==25.12.19
+torch==2.13.0
+torchvision==0.28.0
+onnx==1.22.0
+ml-dtypes==0.7.0
+protobuf==7.36.2

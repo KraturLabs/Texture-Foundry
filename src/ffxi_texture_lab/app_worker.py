@@ -21,6 +21,7 @@ from PIL import Image
 from .dat_writer import DatFile, round_trip_bytes
 from .extract_dat import extract, scan_texture_blocks
 from .gpu_workload import FULL_SPEED_GPU_MODE, GPU_WORKLOAD_MODES, gpu_workload_policy
+from .inference_settings import read_settings
 from .policy_routing import (
     DEFAULT_SELECTION_POLICY,
     FAITHFUL_PROFILE_ID,
@@ -136,8 +137,10 @@ def _event(message: str, *, kind: str = "progress", **details: object) -> None:
 
 
 def _is_gpu_out_of_memory(error: BaseException) -> bool:
-    # torch.OutOfMemoryError / torch.cuda.OutOfMemoryError, recognised without importing torch.
-    return any(kind.__name__ == "OutOfMemoryError" for kind in type(error).__mro__)
+    # torch.OutOfMemoryError / torch.cuda.OutOfMemoryError, recognised without importing torch; DirectML
+    # (ONNX Runtime) reports Windows' E_OUTOFMEMORY, 8007000E, and its session stays usable afterwards.
+    return (any(kind.__name__ == "OutOfMemoryError" for kind in type(error).__mro__)
+            or (type(error).__name__ == "RuntimeException" and "8007000E" in str(error)))
 
 
 def _run_cleaner(cleaner: object, sources: list[Image.Image], wrap_padding: int) -> list[Image.Image]:
@@ -344,7 +347,7 @@ def _resolve_recipe_treatments(
     """
     from .model_recipes import CUSTOM_MODEL_ENGINE_MESSAGE, resolve_enhance_treatment
 
-    if recipes.uses_custom_models and getattr(resolved_backend, "name", None) != "cuda":
+    if recipes.uses_custom_models and getattr(resolved_backend, "name", None) not in ("cuda", "directml"):
         raise RuntimeError(CUSTOM_MODEL_ENGINE_MESSAGE)
     environment, everything_else = (
         resolve_enhance_treatment(
@@ -1067,9 +1070,10 @@ def _process_job_phases(
         model_path = custom_path
         hdcube3_model_path = custom_path
         texturedat2_model_path = custom_path
-        enhancement_backend_identity = custom_model_cache_identity(custom_record)
-        resolved_backend_name = "cuda-custom"
-        resolved_gpu_adapter = f"CUDA Custom Model: {custom_record['display_name']}"
+        custom_engine = read_settings(project_root, gpu_backend)[0]
+        enhancement_backend_identity = custom_model_cache_identity(custom_record, custom_engine)
+        resolved_backend_name = f"{custom_engine}-custom"
+        resolved_gpu_adapter = f"{'DirectML' if custom_engine == 'directml' else 'CUDA'} Custom Model: {custom_record['display_name']}"
         resolved_execution_model_path = custom_path
         custom_model_display_name = str(custom_record["display_name"])
         custom_model_execution_id = custom_model_id
@@ -1082,7 +1086,8 @@ def _process_job_phases(
                     custom_model_id,
                     root=custom_model_root,
                     gpu_workload_mode=gpu_workload_mode,
-                    device_id=int(os.environ.get("FFXI_TEXTURE_FOUNDRY_CUDA_DEVICE_ID", "0")),
+                    device_id=directml_device_id if custom_engine == "directml" else None,
+                    engine=custom_engine,
                 )
             return custom_cleaner
 
@@ -1582,6 +1587,8 @@ def _process_job_phases(
             f"{_format_gib(largest['available_bytes'])} is available"
             if largest["reason"] == "estimated-too-large"
             else f"did not fit in the {_format_gib(largest['available_bytes'])} available"
+            if largest["available_bytes"] is not None
+            else "did not fit in this graphics card's memory"
         )
         if not eligible_indices:
             raise RuntimeError(
@@ -2242,10 +2249,11 @@ def process_jobs(
         model_path = custom_path
         hdcube3_model_path = custom_path
         texturedat2_model_path = custom_path
-        backend_identity = custom_model_cache_identity(custom_record)
-        custom_backend_name = "cuda-custom"
+        custom_engine = read_settings(project_root, gpu_backend)[0]
+        backend_identity = custom_model_cache_identity(custom_record, custom_engine)
+        custom_backend_name = f"{custom_engine}-custom"
         custom_backend_adapter = (
-            f"CUDA Custom Model: {custom_record['display_name']}"
+            f"{'DirectML' if custom_engine == 'directml' else 'CUDA'} Custom Model: {custom_record['display_name']}"
         )
         custom_execution_path = custom_path
         custom_cleaner: object | None = None
@@ -2257,7 +2265,8 @@ def process_jobs(
                     custom_model_id,
                     root=custom_model_root,
                     gpu_workload_mode=active_gpu_workload_mode,
-                    device_id=int(os.environ.get("FFXI_TEXTURE_FOUNDRY_CUDA_DEVICE_ID", "0")),
+                    device_id=directml_device_id if custom_engine == "directml" else None,
+                    engine=custom_engine,
                 )
             return custom_cleaner
 
@@ -2855,7 +2864,8 @@ def preview_appearances(
         model_path = custom_path
         hdcube3_model_path = custom_path
         texturedat2_model_path = custom_path
-        custom_backend_identity = custom_model_cache_identity(custom_record)
+        custom_engine = read_settings(project_root, gpu_backend)[0]
+        custom_backend_identity = custom_model_cache_identity(custom_record, custom_engine)
         custom_cleaner: object | None = None
 
         def cleaner_factory(_path: Path) -> object:
@@ -2865,7 +2875,8 @@ def preview_appearances(
                     custom_model_id,
                     root=custom_model_root,
                     gpu_workload_mode=FULL_SPEED_GPU_MODE,
-                    device_id=int(os.environ.get("FFXI_TEXTURE_FOUNDRY_CUDA_DEVICE_ID", "0")),
+                    device_id=directml_device_id if custom_engine == "directml" else None,
+                    engine=custom_engine,
                 )
             return custom_cleaner
 
@@ -3562,6 +3573,10 @@ def build_job(
     keep_original_indices = [int(intent["blockIndex"]) for intent in pending_intents]
     if len(keep_original_indices) != len(set(keep_original_indices)):
         raise RuntimeError("Build received duplicate Keep-original texture intents.")
+    # Textures the graphics card could not hold stayed original in Process; the rest of the DAT is built.
+    keep_original_indices += sorted(
+        {int(row["block_index"]) for row in process_report.get("kept_original_for_gpu_memory") or []}
+        - set(keep_original_indices))
     build_arguments["keep_original_indices"] = keep_original_indices
     if encoder is not None:
         build_arguments["encoder"] = encoder
@@ -4290,6 +4305,7 @@ def main() -> None:
         elif args.command == "gpu-capacity":
             from .dat_catalog import _load_structural_cache
             from .gpu_capacity import capacity, card_bytes
+            from .inference_settings import installed_engine
 
             total = card_bytes()
             records = _load_structural_cache(args.structural_cache)
@@ -4297,7 +4313,7 @@ def main() -> None:
             report: dict[str, object] = {"cardBytes": None}
             if total is not None:
                 report = capacity(total, (texture for sha in wanted if sha in records
-                                          for texture in records[sha].get("textures") or []))
+                                          for texture in records[sha].get("textures") or []), installed_engine())
             _write_report(args.result, report)
             print(json.dumps({"type": "result", "message": "Graphics card checked.", **report}), flush=True)
     except Exception as error:

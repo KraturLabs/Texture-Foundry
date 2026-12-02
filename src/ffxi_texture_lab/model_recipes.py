@@ -87,7 +87,7 @@ DEFAULT_EVERYTHING_ELSE_RECIPE = ModelRecipe("builtin:hdcube3", "builtin:texture
 # Library output without a recipe identity is exactly this configuration.
 DEFAULT_RECIPE_IDENTITY = "environment=builtin:pbrify-v4;everything-else=builtin:hdcube3+builtin:texturedat2"
 CUSTOM_MODEL_ENGINE_MESSAGE = (
-    "This Enhance recipe uses a Custom Model, which requires the NVIDIA/CUDA runtime. "
+    "This Enhance recipe uses a Custom Model, which this processing engine can't run. "
     "Run the Texture Foundry installer again before enhancing."
 )
 
@@ -196,11 +196,13 @@ def resolve_enhance_treatment(
     use the existing secure CUDA cleaner and fail closed on any other backend. Both slots are
     validated here, before any GPU work, so an unhealthy model can never be silently replaced.
     """
-    from .upscale import Blend50Cleaner, DirectMlPbrifyCleaner, PbrifyCleaner, VulkanCleaner
+    from .upscale import (
+        DIRECTML_BYTES_PER_PIXEL, Blend50Cleaner, DirectMlPbrifyCleaner, PbrifyCleaner, VulkanCleaner,
+    )
 
     backend_name = str(getattr(backend, "name", ""))
     device_id = int(getattr(backend, "device_id", None) or 0)
-    if backend_name != "cuda" and any(not key.startswith("builtin:") for key in recipe.model_ids):
+    if backend_name not in ("cuda", "directml") and any(not key.startswith("builtin:") for key in recipe.model_ids):
         raise RuntimeError(CUSTOM_MODEL_ENGINE_MESSAGE)
     builders: list[Callable[[], object]] = []
     identities: list[str] = []
@@ -226,18 +228,20 @@ def resolve_enhance_treatment(
                 graph = directml_paths[short]
                 if not graph.is_file():
                     raise FileNotFoundError(f"The DirectML model is missing: {graph}")
-                minimum = {"hdcube3": 2, "texturedat2": 16}.get(short)
-                builders.append(lambda graph=graph, minimum=minimum: DirectMlPbrifyCleaner(
+                minimum = {"hdcube3": 2, "texturedat2": 16, "pbrify": 16}.get(short)
+                architecture = "ESRGAN" if short == "hdcube3" else "DAT"
+                builders.append(lambda graph=graph, minimum=minimum, architecture=architecture: DirectMlPbrifyCleaner(
                     graph, device_id=device_id, gpu_workload_mode=gpu_workload_mode,
-                    minimum_input_size=minimum))
+                    minimum_input_size=minimum, bytes_per_pixel=DIRECTML_BYTES_PER_PIXEL[architecture]))
             else:
                 raise RuntimeError(f"Unsupported resolved GPU backend: {backend_name}")
         else:
             record, _path = CustomModelRegistry(custom_model_root).require_executable(key)
-            identities.append(custom_model_cache_identity(record))
+            identities.append(custom_model_cache_identity(record, backend_name))
             labels.append(str(record["display_name"]))
             builders.append(lambda key=key: create_custom_model_cleaner(
-                key, root=custom_model_root, gpu_workload_mode=gpu_workload_mode, device_id=device_id))
+                key, root=custom_model_root, gpu_workload_mode=gpu_workload_mode, device_id=device_id,
+                engine=backend_name))
     if len(identities) == 1:
         identity = identities[0]
     else:

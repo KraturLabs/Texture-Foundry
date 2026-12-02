@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.1.0',
     [string]$OutputRoot = 'work\releases'
 )
 
@@ -87,6 +87,9 @@ Copy-Item -LiteralPath (Join-Path $projectRoot 'models\PBRFUSION4_NOTICE.md') -D
 # The three Default Model weights are the CUDA production assets. The NCNN/Vulkan runtime is
 # developer/source-tree capability only and is not part of the 1.0 package.
 Copy-Item -LiteralPath (Join-Path $projectRoot 'requirements-advanced.txt') -Destination $stageRoot
+# PyTorch per build: setup installs one of these, chosen from the graphics card it finds.
+Copy-Item -LiteralPath (Join-Path $projectRoot 'requirements-cuda.txt') -Destination $stageRoot
+Copy-Item -LiteralPath (Join-Path $projectRoot 'requirements-directml.txt') -Destination $stageRoot
 Copy-Item -LiteralPath (Join-Path $projectRoot 'scripts\setup-runtime.ps1') -Destination (Join-Path $stageRoot 'scripts')
 $assets = @('models\pbrify\4x-PBRify_UpscalerV4.safetensors',
     'models\character-upscaler-detour\4xHDcube3_500k.pth',
@@ -140,7 +143,7 @@ $pythonProvenance | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $python
 $manifest = [ordered]@{
     schemaVersion = 1
     runtimeArchitecture = 2
-    defaultProcessing = 'cuda'
+    defaultProcessing = 'auto'  # the build setup installs: CUDA for NVIDIA, DirectML for other cards
     product = 'FFXI Texture Foundry'
     version = $Version
     runtime = 'win-x64-self-contained'
@@ -169,9 +172,11 @@ $startHere = @"
 FFXI TEXTURE FOUNDRY
 
 1. Extract the entire folder to a permanent location (path at most 100 characters).
-2. Use Windows x64 with an NVIDIA graphics card and a current NVIDIA driver.
+2. Use Windows x64 with a graphics card and a current driver: NVIDIA, or AMD as a preview (including the
+   graphics built into AMD processors, which work but are slow).
 3. Connect to the Internet, then double-click "Install FFXI Texture Foundry.cmd".
-   Setup checks for an NVIDIA adapter, downloads the pinned NVIDIA/CUDA runtime (about 3 GB), and validates it.
+   Setup finds your graphics card, downloads the pinned runtime for it (about 3 GB for NVIDIA/CUDA; less for
+   other cards, which use DirectML and convert the built-in models on this PC), and validates it.
    The app isn't code-signed, so Windows may warn you first: on "Windows protected your PC" click
    More info, then Run anyway; on "Open File - Security Warning" click Run.
 4. Open the desktop shortcut, add your FFXI folder, then follow Select, Detail and Enhance.
@@ -181,11 +186,17 @@ PyTorch, CUDA toolkit or .NET installation is needed. Original game files are ne
 Keep this extracted folder. Your Library and enhanced textures are durable application data.
 Python packages live in an owned, protected .tf- folder under Windows Public and require this release folder.
 
-Texture Foundry 1.0 requires NVIDIA/CUDA for neural enhancement. There is no other processing engine.
+NVIDIA cards run the models on CUDA. Other cards run them through DirectML (AMD preview): the same results to
+within a few colour levels, but large textures need several times more video memory, so a few stay original.
 Models is available after installation for importing and assigning compatible Custom Models.
-Normal maps (experimental) are optional: turning them on downloads a 4.3 GB model once (see models\PBRFUSION4_NOTICE.md).
+Normal maps (experimental) are optional: turning them on downloads the model once (4.3 GB for NVIDIA, 1.9 GB
+for other cards; see models\PBRFUSION4_NOTICE.md).
 If setup reports a problem, fix it and run "Install FFXI Texture Foundry.cmd" again; it recreates only
 its own runtime folder and never touches your Library or generated textures.
+
+UPDATING: your Library lives in the folder you installed into, so don't start a new one. Close Texture Foundry,
+copy everything inside this folder into your existing one (choose Replace), then run
+"Install FFXI Texture Foundry.cmd" there again.
 
 Texture Foundry is free software under the GNU GPL v3 (LICENSE). Third-party licences: THIRD_PARTY_NOTICES.md.
 "@
@@ -220,6 +231,8 @@ $required = @(
     'runtime\wheels',
     'scripts\setup-runtime.ps1',
     'requirements-advanced.txt',
+    'requirements-cuda.txt',
+    'requirements-directml.txt',
     'models\pbrify\4x-PBRify_UpscalerV4.safetensors',
     'models\character-upscaler-detour\4xHDcube3_500k.pth',
     'models\character-upscaler-detour\4xTextureDAT2_otf.safetensors',
@@ -240,6 +253,9 @@ foreach ($forbidden in @('PROJECT_CONTEXT.md', '.venv', 'work', 'tests', 'script
         throw "Release staging verification failed; forbidden development content present: $forbidden"
     }
 }
+# DirectML graphs are converted on each PC at setup; a converted model is never redistributed (HDCube3's licence).
+$converted = @(Get-ChildItem -LiteralPath (Join-Path $stageRoot 'models') -Recurse -File -Filter '*.onnx*')
+if ($converted) { throw "Release staging verification failed; converted model graphs must not ship: $($converted.Name -join ', ')" }
 $packagedPythonModules = @(Get-ChildItem -LiteralPath (Join-Path $stageRoot 'src\ffxi_texture_lab') -File -Filter '*.py' |
     Select-Object -ExpandProperty Name |
     Sort-Object)

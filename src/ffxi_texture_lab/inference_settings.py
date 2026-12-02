@@ -1,13 +1,24 @@
-"""Developer override; normal and auto processing always use CUDA. Vulkan and DirectML
-remain explicit developer-only selections and never act as a fallback."""
+"""The processing engine. "auto" (the normal setting) is the build setup installed: CUDA when this
+installation's PyTorch is a CUDA build (NVIDIA cards), DirectML otherwise (every other card). An explicit
+cuda/directml/vulkan is a developer override and never falls back."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+from importlib import metadata
 from pathlib import Path
 
 BACKENDS = ("auto", "cuda", "directml", "vulkan")
+
+
+def installed_engine() -> str:
+    """CUDA when the installed PyTorch is a CUDA build, otherwise DirectML; read from package metadata,
+    so nothing heavy is imported."""
+    try:
+        return "cuda" if "+cu" in metadata.version("torch") else "directml"
+    except metadata.PackageNotFoundError:
+        return "directml"
 
 
 def read_settings(root: Path, backend: str = "auto") -> tuple[str, int]:
@@ -25,7 +36,7 @@ def read_settings(root: Path, backend: str = "auto") -> tuple[str, int]:
     if device < 0:
         raise ValueError("Vulkan device ID must be nonnegative.")
     requested = requested.strip().lower()
-    return ("cuda" if requested == "auto" else requested), device
+    return (installed_engine() if requested == "auto" else requested), device
 
 
 def main() -> None:

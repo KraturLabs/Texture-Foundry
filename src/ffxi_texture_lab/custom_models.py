@@ -11,7 +11,7 @@ import tempfile
 import typing
 import uuid
 from collections import OrderedDict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,9 @@ SUPPORTED_ARCHITECTURES = {
     "SPAN": "SPAN",
 }
 MAX_VALIDATION_EDGE = 256
+# Which measured DirectML memory figure (upscale.DIRECTML_BYTES_PER_PIXEL) each family plans with.
+# shortcut: SPAN was not measured; it is lighter than ESRGAN, so ESRGAN's figure only keeps more original.
+DIRECTML_MEMORY_FAMILY = {"ESRGAN": "ESRGAN", "DAT": "DAT", "SPAN": "ESRGAN"}
 
 
 class CustomModelError(RuntimeError):
@@ -223,7 +226,9 @@ def validate_candidate(path: Path) -> ValidationResult:
             "minimum_input": int(getattr(requirements, "minimum", 0) or 0),
             "input_multiple": int(getattr(requirements, "multiple_of", 1) or 1),
             "square_input": bool(getattr(requirements, "square", False)),
-            "torch_version": str(torch.__version__),
+            # The installed package's version, which freshness checks compare against: torch.__version__
+            # can differ from it (PyPI's CPU build reports "2.13.0+cpu" for package 2.13.0).
+            "torch_version": importlib.metadata.version("torch"),
             "spandrel_version": importlib.metadata.version("spandrel"),
         }
         if scale != 4:
@@ -412,6 +417,18 @@ class CustomModelRegistry:
                     os.replace(temporary, target)
                 finally:
                     temporary.unlink(missing_ok=True)
+            if active_engine() == "directml":
+                try:
+                    if (validation.input_multiple or 1) > 1 or validation.square_input:
+                        raise CustomModelError("its input size rules are not supported by DirectML yet")
+                    ensure_directml_graph(target)
+                except Exception as error:
+                    _remove_directml_graph(target)
+                    if existing is None:
+                        target.unlink(missing_ok=True)
+                    raise ModelCompatibilityError(replace(
+                        validation, compatible=False, code="unsupported-on-this-card",
+                        message=f"This model can't run on this graphics card (DirectML): {error}")) from error
             now = _utc_now()
             fallback_name = Path(validation.original_filename).stem
             chosen_name = str(
@@ -506,6 +523,7 @@ class CustomModelRegistry:
                 raise ModelNotFoundError(f"Custom model {model_id!r} is not installed.")
             path = self._path_for_record(record)
             path.unlink(missing_ok=True)
+            _remove_directml_graph(path)
             del document["models"][model_id]
             self._write_document(document)
             return {"id": model_id, "removed": True, "managed_path": str(path)}
@@ -553,12 +571,42 @@ class CustomModelRegistry:
             return {**record, "health": "validated" if validation.compatible else "invalid", "validation_fresh": self._validation_fresh(record)}
 
 
-def custom_model_cache_identity(record: dict[str, Any]) -> str:
+def custom_model_cache_identity(record: dict[str, Any], engine: str = "cuda") -> str:
     return (
         f"custom-model-v1-{record['id']}-{record['content_sha256']}-"
         f"{record['architecture']}-4x-torch-{record['torch_version']}-"
         f"spandrel-{record['spandrel_version']}-validation-{VALIDATION_SCHEMA_VERSION}"
+        + ("-directml" if engine == "directml" else "")
     )
+
+
+def active_engine() -> str:
+    """The engine this installation runs (CUDA or DirectML), honouring a developer override."""
+    from .inference_settings import read_settings
+
+    return read_settings(Path(__file__).resolve().parents[2])[0]
+
+
+def directml_graph_path(path: Path) -> Path:
+    return path.with_name(f"{path.stem}-directml-opset17.onnx")
+
+
+def ensure_directml_graph(path: Path, descriptor: Any | None = None) -> Path:
+    """The model's DirectML graph, converted and checked on this PC the first time it is needed."""
+    from .onnx_export import export_graph, graph_ready
+
+    graph = directml_graph_path(path)
+    if not graph_ready(path, graph):
+        export_graph(path, graph, descriptor)
+    return graph
+
+
+def _remove_directml_graph(path: Path) -> None:
+    from .onnx_export import record_path
+
+    graph = directml_graph_path(path)
+    graph.unlink(missing_ok=True)
+    record_path(graph).unlink(missing_ok=True)
 
 
 def load_installed_descriptor(
@@ -572,10 +620,8 @@ def load_installed_descriptor(
         raise CustomModelError(
             "The managed model changed while it was being loaded. Revalidate or import it again."
         )
-    import torch
-
     current_versions = {
-        "torch_version": str(torch.__version__),
+        "torch_version": importlib.metadata.version("torch"),
         "spandrel_version": importlib.metadata.version("spandrel"),
     }
     if any(record.get(key) != value for key, value in current_versions.items()):
@@ -603,11 +649,34 @@ def create_custom_model_cleaner(
     *,
     root: Path | None = None,
     gpu_workload_mode: str,
-    device_id: int = 0,
+    device_id: int | None = None,
+    engine: str | None = None,
 ) -> Any:
+    """CUDA runs the model through PyTorch; DirectML runs its graph converted (and checked) on this PC."""
     record, path, descriptor = load_installed_descriptor(model_id, root)
+    if (engine or active_engine()) == "directml":
+        from .gpu_adapters import directml_adapter
+        from .upscale import DIRECTML_BYTES_PER_PIXEL, DirectMlPbrifyCleaner
+
+        if device_id is None:
+            adapter = directml_adapter()
+            if adapter is None:
+                raise CustomModelError("No graphics card that can run DirectML was found.")
+            device_id = adapter.index
+        family = DIRECTML_MEMORY_FAMILY.get(str(record["architecture"]), "DAT")
+        cleaner = DirectMlPbrifyCleaner(
+            ensure_directml_graph(path, descriptor),
+            device_id=device_id,
+            gpu_workload_mode=gpu_workload_mode,
+            minimum_input_size=int(record.get("minimum_input") or 0) or None,
+            bytes_per_pixel=DIRECTML_BYTES_PER_PIXEL[family],
+        )
+        cleaner.custom_model_record = record
+        return cleaner
     from .upscale import PbrifyCleaner
 
+    if device_id is None:
+        device_id = int(os.environ.get("FFXI_TEXTURE_FOUNDRY_CUDA_DEVICE_ID", "0"))
     cleaner = PbrifyCleaner(
         path,
         gpu_workload_mode=gpu_workload_mode,

@@ -20,8 +20,10 @@ if __name__ == "__main__" and not __package__:
     __package__ = "ffxi_texture_lab"
 
 MINIMUM_PYTHON = (3, 11)
-EXPECTED_TORCH = "2.13.0+cu130"
-EXPECTED_TORCHVISION = "0.28.0+cu130"
+# PyTorch per build: CUDA for NVIDIA cards; the CPU build beside DirectML for every other card, where it
+# only converts and imports models (requirements-cuda.txt / requirements-directml.txt).
+EXPECTED_TORCH = {"cuda": "2.13.0+cu130", "directml": "2.13.0"}
+EXPECTED_TORCHVISION = {"cuda": "0.28.0+cu130", "directml": "0.28.0"}
 EXPECTED_TEXCONV_SHA256 = "dcfdec10244e02cf5037fba089c55fb7e1326b1c8181742d77d15fa5cb5eef06"
 EXPECTED_PBRIFY_SIZE = 139_793_020
 EXPECTED_PBRIFY_SHA256 = "a00fa50116895a9b766aeb012edad0a14d66f3afda65539efc0f6fc28c991ba2"
@@ -29,12 +31,6 @@ EXPECTED_HDCUBE3_SIZE = 67_020_101
 EXPECTED_HDCUBE3_SHA256 = "fdffd8999df0f99d581888f78acb29e1c32f72f791691a29fcaa421319acc131"
 EXPECTED_TEXTUREDAT2_SIZE = 139_792_588
 EXPECTED_TEXTUREDAT2_SHA256 = "5851f91a4c95d803c919dd279a9353e32b212495cf54c5fbc868eed23b9f068b"
-EXPECTED_DIRECTML_MODEL_SIZE = 51_800_539
-EXPECTED_DIRECTML_MODEL_SHA256 = "54fba658bada75f40cd720d5ce685ab1e4b8978f804ac4396fbaa42af2461a2d"
-EXPECTED_HDCUBE3_DIRECTML_MODEL_SIZE = 67_132_637
-EXPECTED_HDCUBE3_DIRECTML_MODEL_SHA256 = "0ec2504757b67e30314a8dcfc0faef51870be319a7355ef310ec99702bcd7862"
-EXPECTED_TEXTUREDAT2_DIRECTML_MODEL_SIZE = 49_320_261
-EXPECTED_TEXTUREDAT2_DIRECTML_MODEL_SHA256 = "7a83e02f9439e6759dc09231a6d72f74df84d7d08acc22b960de7d59131e96d3"
 
 
 def _sha256(path: Path) -> str:
@@ -55,11 +51,13 @@ def _required_packages(project_root: Path) -> dict[str, str]:
             raise ValueError(f"The setup preflight requires an exact package pin: {line}")
         name, version = line.split("==", 1)
         required[name.strip()] = version.strip()
-    # The CUDA stack is installed from PyTorch's own index, so it is pinned here rather than in
-    # requirements.txt. Packaged and source environments both require it.
-    required["torch"] = EXPECTED_TORCH
-    required["torchvision"] = EXPECTED_TORCHVISION
-    required["ffxi-texture-lab"] = "1.0.0"
+    # PyTorch comes from its own index (CUDA) or PyPI (CPU, beside DirectML), so it is pinned here for the
+    # build this installation was set up for.
+    from .inference_settings import installed_engine
+    engine = installed_engine()
+    required["torch"] = EXPECTED_TORCH[engine]
+    required["torchvision"] = EXPECTED_TORCHVISION[engine]
+    required["ffxi-texture-lab"] = "1.1.0"
     return required
 
 
@@ -258,37 +256,18 @@ def collect_environment(
         and texturedat2_sha256 == EXPECTED_TEXTUREDAT2_SHA256
     )
 
-    directml_model = (
-        project_root / "models" / "pbrify" / "4x-PBRify_UpscalerV4-directml-opset17.onnx"
-    )
-    directml_model_present = directml_model.is_file()
-    directml_model_sha256 = _sha256(directml_model) if directml_model_present else None
-    directml_model_valid = bool(
-        directml_model_present
-        and directml_model.stat().st_size == EXPECTED_DIRECTML_MODEL_SIZE
-        and directml_model_sha256 == EXPECTED_DIRECTML_MODEL_SHA256
-    )
-    directml_model_root = project_root / "models" / "character-upscaler-detour"
-    hdcube3_directml_model = directml_model_root / "4xHDcube3_500k-directml-opset17.onnx"
-    hdcube3_directml_model_present = hdcube3_directml_model.is_file()
-    hdcube3_directml_model_sha256 = (
-        _sha256(hdcube3_directml_model) if hdcube3_directml_model_present else None
-    )
-    hdcube3_directml_model_valid = bool(
-        hdcube3_directml_model_present
-        and hdcube3_directml_model.stat().st_size == EXPECTED_HDCUBE3_DIRECTML_MODEL_SIZE
-        and hdcube3_directml_model_sha256 == EXPECTED_HDCUBE3_DIRECTML_MODEL_SHA256
-    )
-    texturedat2_directml_model = directml_model_root / "4xTextureDAT2_otf-directml-opset17.onnx"
-    texturedat2_directml_model_present = texturedat2_directml_model.is_file()
-    texturedat2_directml_model_sha256 = (
-        _sha256(texturedat2_directml_model) if texturedat2_directml_model_present else None
-    )
-    texturedat2_directml_model_valid = bool(
-        texturedat2_directml_model_present
-        and texturedat2_directml_model.stat().st_size == EXPECTED_TEXTUREDAT2_DIRECTML_MODEL_SIZE
-        and texturedat2_directml_model_sha256 == EXPECTED_TEXTUREDAT2_DIRECTML_MODEL_SHA256
-    )
+    # DirectML graphs are converted on this PC at setup (never shipped), so each is checked against the
+    # record its conversion wrote: made from this exact model, and matching it on the CPU.
+    from .onnx_export import BUILT_IN_GRAPHS, graph_ready
+    graphs = {}
+    for key, (source, graph) in BUILT_IN_GRAPHS.items():
+        path = project_root / graph
+        graphs[key] = (path.is_file(), _sha256(path) if path.is_file() else None,
+                       graph_ready(project_root / source, path))
+    directml_model_present, directml_model_sha256, directml_model_valid = graphs["pbrify"]
+    hdcube3_directml_model_present, hdcube3_directml_model_sha256, hdcube3_directml_model_valid = graphs["hdcube3"]
+    (texturedat2_directml_model_present, texturedat2_directml_model_sha256,
+     texturedat2_directml_model_valid) = graphs["texturedat2"]
     directml_available, directml_runtime, directml_error = _directml_available()
     from .inference_settings import read_settings
     try:
@@ -312,7 +291,8 @@ def collect_environment(
     elif requested_backend in {"auto", "cuda"} and torch_details["cuda_available"]:
         selected_backend = "cuda"
     elif requested_backend == "cuda":
-        issues.append("CUDA was selected, but no usable NVIDIA CUDA device is available.")
+        issues.append("This installation was set up for an NVIDIA graphics card, but none is usable. "
+                      "If the card changed, run the Texture Foundry installer again.")
     elif (
         directml_available
         and directml_model_valid
@@ -322,8 +302,8 @@ def collect_environment(
         selected_backend = "directml"
     if selected_backend is None and requested_backend != "vulkan":
         issues.append(
-            "No supported GPU backend is ready. Use NVIDIA CUDA or reinstall the packaged "
-            "Windows DirectML runtime/model for AMD."
+            "No graphics card is ready for Texture Foundry. Run the Texture Foundry installer again; it sets "
+            "up NVIDIA cards with CUDA and other cards (such as AMD) with DirectML."
         )
     elif selected_backend in {"cuda", "vulkan"}:
         if not hdcube3_valid:
@@ -333,12 +313,11 @@ def collect_environment(
     if requested_backend == "directml" or (
         requested_backend == "auto" and not torch_details["cuda_available"]
     ):
-        if not directml_model_valid:
-            issues.append("The PBRify DirectML model is missing or has the wrong hash")
-        if not hdcube3_directml_model_valid:
-            issues.append("The HDCube3 DirectML model is missing or has the wrong hash")
-        if not texturedat2_directml_model_valid:
-            issues.append("The TextureDAT2 DirectML model is missing or has the wrong hash")
+        for name, valid in (("PBRify", directml_model_valid), ("HDCube3", hdcube3_directml_model_valid),
+                            ("TextureDAT2", texturedat2_directml_model_valid)):
+            if not valid:
+                issues.append(f"The {name} DirectML model is missing or was not converted on this PC; "
+                              "run the Texture Foundry installer again")
 
     texconv = project_root / "tools" / "texconv.exe"
     texconv_sha256 = _sha256(texconv) if texconv.is_file() else None
@@ -400,9 +379,17 @@ def collect_environment(
 def _normal_maps_readiness() -> str:
     """The optional normal maps: their packages, and the model downloaded when someone first turns them on."""
     import importlib.util
-    missing = [name for name in ("cv2", "diffusers", "transformers") if importlib.util.find_spec(name) is None]
+
+    from .normal_maps import active_engine, directml_graph_path
+    directml = active_engine() == "directml"
+    needed = ("cv2", "onnxruntime") if directml else ("cv2", "diffusers", "transformers")
+    missing = [name for name in needed if importlib.util.find_spec(name) is None]
     if missing:
         return f"needs packages {', '.join(missing)}"
+    if directml:
+        graph = directml_graph_path()
+        ready = graph.is_file() and graph.with_name(graph.name + ".data").is_file()
+        return "ready" if ready else "packages ready; the DirectML model downloads when first turned on"
     model = Path(__file__).resolve().parents[2] / "models" / "pbrfusion4" / "PBRFusion4.safetensors"
     return "ready" if model.is_file() else "packages ready; the 4.3 GB model downloads when first turned on"
 
