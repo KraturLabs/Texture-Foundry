@@ -9,5 +9,4 @@ numpy==2.5.2
 onnxruntime-directml==1.24.4
 opencv-python==5.0.0.93
 spandrel==0.4.2
-spandrel-extra-arches==0.2.0
 pytest==8.3.5

@@ -4,7 +4,6 @@ torch==2.13.0+cu130
 torchvision==0.28.0+cu130
 safetensors==0.8.0
 spandrel==0.4.2
-spandrel-extra-arches==0.2.0
 einops==0.8.2
 filelock==3.32.7
 fsspec==2026.7.0
