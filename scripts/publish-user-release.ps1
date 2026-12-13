@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.1.0',
+    [string]$Version = '1.1.1',
     [string]$OutputRoot = 'work\releases'
 )
 
@@ -186,7 +186,8 @@ PyTorch, CUDA toolkit or .NET installation is needed. Original game files are ne
 Keep this extracted folder. Your Library and enhanced textures are durable application data.
 Python packages live in an owned, protected .tf- folder under Windows Public and require this release folder.
 
-NVIDIA cards run the models on CUDA. Other cards run them through DirectML (AMD preview): the same results to
+NVIDIA cards run the models on CUDA (RTX 20 / GTX 16 and newer; older NVIDIA cards use DirectML). Other cards
+run them through DirectML (AMD preview): the same results to
 within a few colour levels, but large textures need several times more video memory, so a few stay original.
 Models is available after installation for importing and assigning compatible Custom Models.
 Normal maps (experimental) are optional: turning them on downloads the model once (4.3 GB for NVIDIA, 1.9 GB

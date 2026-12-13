@@ -122,6 +122,17 @@ namespace FFXITextureLab.Core
                 sid == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
         }
 
+        public static bool UnsafeAncestorRule(FileSystemAccessRule rule)
+        {
+            if ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 || rule.AccessControlType != AccessControlType.Allow) return false;
+            string sid = rule.IdentityReference.Value;
+            // App-sandbox package (S-1-15-2) and capability (S-1-15-3) SIDs only narrow a sandboxed
+            // process: Windows also requires its user/group SIDs to grant the access.
+            if (Trusted(sid) || sid.StartsWith("S-1-15-2-", StringComparison.Ordinal) || sid.StartsWith("S-1-15-3-", StringComparison.Ordinal)) return false;
+            const FileSystemRights unsafeRights = FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Delete | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+            return (rule.FileSystemRights & unsafeRights) != 0;
+        }
+
         private static void ValidateParents(string root)
         {
             for (DirectoryInfo parent = Directory.GetParent(root); parent != null; parent = parent.Parent)
@@ -131,12 +142,8 @@ namespace FFXITextureLab.Core
                 if (!Trusted(acl.GetOwner(typeof(SecurityIdentifier)).Value))
                     throw new IOException("Untrusted Public-folder ancestor owner: " + parent.FullName);
                 foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-                {
-                    if ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 || rule.AccessControlType != AccessControlType.Allow || Trusted(rule.IdentityReference.Value)) continue;
-                    const FileSystemRights unsafeRights = FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Delete | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
-                    if ((rule.FileSystemRights & unsafeRights) != 0)
-                        throw new IOException("Unsafe Public-folder ancestor permissions: " + parent.FullName);
-                }
+                    if (UnsafeAncestorRule(rule))
+                        throw new IOException("Unsafe Public-folder ancestor permissions: " + parent.FullName + " (" + rule.IdentityReference.Value + ")");
             }
         }
 

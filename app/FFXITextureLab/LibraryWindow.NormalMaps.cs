@@ -124,9 +124,11 @@ public partial class LibraryWindow
         }
     }
 
+    /// <summary>Starts a run: with Make normal maps on, the AI makes the missing maps; with it off, a run still
+    /// takes in players' own maps and colour pictures when there are any (the job decides, off the UI thread).</summary>
     internal void StartNormalMaps(bool remakeOlder = false)
     {
-        if (_isClosing || _normalMapCancellation is not null || !_library.NormalMapsEnabled)
+        if (_isClosing || _normalMapCancellation is not null)
         {
             return;
         }
@@ -147,15 +149,20 @@ public partial class LibraryWindow
 
     private async Task MakeNormalMapsAsync(CancellationTokenSource cancellation, bool remakeOlder)
     {
-        ShowNormalMapStatus("Normal maps: finding the textures in game…");
         var completed = false;
         try
         {
-            if (!File.Exists(_pythonWorker.NormalMapModelPath))
+            var job = await NormalMapJobAsync(cancellation.Token, remakeOlder: remakeOlder);
+            if (!job.Generate && !job.Colors && job.Sets is not { Count: > 0 } &&
+                !Directory.Exists(Path.Combine(job.StoreRoot, "colors")))
+            {
+                return;   // (Make normal maps off and nothing of the player's to take in or clear: no run)
+            }
+            ShowNormalMapStatus("Normal maps: finding the textures in game…");
+            if (job.Generate && !File.Exists(_pythonWorker.NormalMapModelPath))
             {
                 await _pythonWorker.DownloadNormalMapModelAsync(new Progress<string>(ShowNormalMapStatus), cancellation.Token);
             }
-            var job = await NormalMapJobAsync(cancellation.Token, remakeOlder: remakeOlder);
             if (job.Sources.Count == 0)
             {
                 ShowNormalMapStatus("Normal maps: nothing to generate maps for yet. Enhance some textures, or add a folder in Settings.");
@@ -206,8 +213,16 @@ public partial class LibraryWindow
             using var library = OpenLibrary(libraryRoot);
             var xiris = library.XirisInstalls().Any(install =>
                 install.State is XirisLinkState.Ours or XirisLinkState.ThroughOther);
+            var generate = library.NormalMapsEnabled;
+            var sets = library.NormalMapSets();
+            // Without the AI, sets matter only when they hold pictures, or to clear copies of maps since taken away.
+            if (!generate && !prune && !sets.Any(FederatedLibrary.HasMapPictures) &&
+                !File.Exists(Path.Combine(library.NormalMapRoot, "imports.jsonl")))
+            {
+                sets = [];
+            }
             return new NormalMapJob(library.NormalMapSources(), library.NormalMapRoot, library.NormalMapViewRoot,
-                xiris, remakeOlder, prune);
+                xiris, remakeOlder, prune, sets, generate, library.NormalMapsSaveColors);
         }, cancellationToken);
     }
 

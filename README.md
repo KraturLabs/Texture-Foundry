@@ -7,7 +7,7 @@ into texture packs that load through [XIPivot](https://github.com/HealsCodes/XIP
 zones, characters and gear you care about, choose how you want them to look, and play. Your
 original game files are never changed, and you can go back to the original textures at any time.
 
-### [⬇ Download Texture Foundry 1.1.0](https://github.com/KraturLabs/Texture-Foundry/releases/latest)
+### [⬇ Download Texture Foundry 1.1.1](https://github.com/KraturLabs/Texture-Foundry/releases/latest)
 
 For Windows 11 with an NVIDIA graphics card, or an AMD one as a preview (new in 1.1.0). See
 [Requirements](#requirements) and [Install](#install), or [Updating](#updating-from-an-earlier-version) if
@@ -37,6 +37,8 @@ you already use it.
 - A graphics card with a current driver:
   - **NVIDIA:** enhancement runs on CUDA. 8 GB of video memory or more is recommended, and the
     Enhance page tells you if your card is too small for any of the game's textures.
+    Cards older than the RTX 20 / GTX 16 series (GTX 900 and 1000, Titan V) are too old for the CUDA
+    build, so setup gives them the DirectML path below instead.
   - **AMD (preview), including the graphics built into AMD processors:** enhancement, Custom Models
     and normal maps run through DirectML. Results match NVIDIA's full-precision output within 5 colour
     levels (usually 2), closer than NVIDIA's own faster mode comes to it.
@@ -180,6 +182,16 @@ texture, and kept. The first time, it asks to download the PBRFusion 4 model (4.
 - **Other packs and folders:** under **Settings…** → Texture Sources, you can also make maps for
   other active XIPivot texture packs (NextHD, for example), the game's original textures, or
   folders you add.
+
+- **Your own maps (new in 1.1.1):** lay them out like the Normal Maps folder,
+  `ROM\<folder>\<file>\<block> <texture> <word>.png`, and add the folder under **Settings…** → Texture
+  Sources. The last word says what the file holds: `normal`, `height`, `roughness`, `smoothness`,
+  `metallic`, `occlusion`, `emissive`, or a packed file named by its channels in red, green, blue, alpha
+  order (`orm`, `arm`, `rma`, `mrao`, `meso`). Files match by DAT path and texture name, so one set fits
+  any upscale. Your maps win over generated ones, a height without a normal gets a normal made from it
+  (no AI), and they work with **Make normal maps** off. A tick box there also saves each texture's colour
+  picture beside its maps, to paint on. XIris uses your normals today; it keeps its own roughness and
+  metal for now.
 
 These maps come straight from the AI model without hand correction. They work well on most walls,
 floors and rocks and are less convincing on some surfaces.

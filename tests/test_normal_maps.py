@@ -14,9 +14,13 @@ from ffxi_texture_lab.normal_maps import (
     Store,
     dxt_key,
     make_normal_maps,
+    maps_from,
     prune,
     status,
     write_xiris_pack,
+    XIRIS_HEIGHT_GAIN,
+    channel_word,
+    xiris_height,
 )
 
 RED, BLUE = 0xF800, 0x001F
@@ -94,7 +98,7 @@ def test_makes_normal_and_height_maps_for_surface_textures_once(tmp_path: Path) 
     wide = next(row["key"] for row in rows if row["name"].startswith("tim"))
     assert Image.open(root / "normals" / f"{wide}.png").size == (8, 4)   # capped, proportions kept
     [dat] = _rows(root, "dats.jsonl")
-    assert [b for b, _, _ in dat["textures"]] == [0, 2, 3] and dat["done"] == {
+    assert [texture[0] for texture in dat["textures"]] == [0, 2, 3] and dat["done"] == {
         "normal": NORMAL_RECIPE, "height": dat["done"]["height"]}
 
     calls.clear()
@@ -208,6 +212,173 @@ def test_xiris_pack_matches_its_format(tmp_path: Path) -> None:
     assert (magic, version, width, height, levels) == (b"VMAT", 1, 8, 8, 2)   # 8x8 and 4x4
     chain = 4 * 16 + 1 * 16
     assert len(vmat) == 20 + 2 * chain and vmat[20 + chain:20 + chain + 2] == bytes([107, 107])
+    height = root / "xiris" / "maps" / key[:2] / f"{key}.vhgt"
+    vhgt = height.read_bytes()   # the height, BC4: 8 bytes a block
+    assert struct.unpack_from("<4sIIII", vhgt) == (b"VHGT", 1, 8, 8, 2) and len(vhgt) == 20 + 4 * 8 + 1 * 8
+
+    # Heights from another recipe are made again, however new the file.
+    assert {"roughness = none", "metal = none"} <= set((root / "xiris" / "pack.ini").read_text(encoding="utf-8").splitlines())
+    (root / "xiris" / "heights-recipe.txt").write_text("older\n", encoding="utf-8")
+    height.write_bytes(b"older")
+    write_xiris_pack(root, TEXCONV)
+    assert height.read_bytes() == vhgt
+
+
+def test_xiris_height_drops_broad_slopes_and_keeps_detail() -> None:
+    y, x = np.mgrid[0:256, 0:256] / 256
+    broad = 0.4 * np.sin(2 * np.pi * x)                  # one slope across the whole texture
+    fine = 0.05 * np.sign(np.sin(2 * np.pi * 64 * y))    # sixty-four rows of small stones
+    out = xiris_height((0.5 + broad + fine).astype(np.float32))
+    (kept_broad, kept_fine, middle), *_ = np.linalg.lstsq(
+        np.c_[broad.ravel(), fine.ravel(), np.ones(broad.size)], out.ravel(), rcond=None)
+    assert kept_broad < 0.1 and abs(kept_fine - XIRIS_HEIGHT_GAIN) < 0.2 and abs(middle - 0.5) < 0.01
+    assert 0 < out.min() and out.max() < 1
+
+
+def test_light_lines_between_stones_are_carved_as_grooves() -> None:
+    rgb = np.full((64, 64, 3), 60, np.uint8)
+    rgb[:, 31:33] = 110                                   # a light grout line down the middle
+    y, x = np.mgrid[0:64, 0:64] / 64
+    _, height = maps_from((0.5 + 0.1 * np.sin(2 * np.pi * (x + y))).astype(np.float32), rgb)
+    line, stones = height[:, 31:33].mean(), np.r_[height[:, 20:26], height[:, 38:44]].mean()
+    assert line < stones - 0.05 * 65535
+
+
+def _picture(path: Path, value, size: tuple[int, int] = (8, 8), mode: str = "L") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(value, np.ndarray):
+        Image.fromarray(value).save(path)
+    else:
+        Image.new(mode, size, value).save(path)
+
+
+def _wall_iwa_wide(tmp_path: Path) -> dict:
+    source = _dat(tmp_path / "35.DAT",
+                  _a1_block("model   wall", 8, 8, TWO_COLOUR_8X8),
+                  _a1_block("model   iwa", 8, 8, TWO_COLOUR_8X8[8:] + TWO_COLOUR_8X8[:8]),
+                  _a1_block("tim     wide", 16, 8, WIDE_16X8))
+    source["view"] = "FFXI/Pack"
+    return source
+
+
+def test_a_file_names_last_word_says_what_it_holds() -> None:
+    assert channel_word("orm") == channel_word("arm") == {"occlusion": 0, "roughness": 1, "metallic": 2}
+    assert channel_word("MRAO") == {"metallic": 0, "roughness": 1, "occlusion": 2}
+    assert channel_word("meso") == {"metallic": 0, "emissive": 1, "smoothness": 2, "occlusion": 3}
+    assert channel_word("gloss") == {"smoothness": "grey"} and channel_word("normal") == {"normal": "rgb"}
+    assert channel_word("color") is None and channel_word("rr") is None and channel_word("ormxx") is None
+
+
+def test_players_maps_win_over_generated_ones_and_are_linked(tmp_path: Path) -> None:
+    source = _wall_iwa_wide(tmp_path)
+    top, lower = tmp_path / "top" / "ROM" / "1" / "35", tmp_path / "lower" / "rom" / "1" / "35"
+    _picture(top / "000 wall roughness.png", 200)
+    _picture(top / "000 wall orm.png", (10, 50, 90), mode="RGB")            # roughness loses to the single file
+    _picture(top / "001 iwa gloss.png", 255)                                # smoothness: roughness 0
+    ramp = np.tile(np.linspace(0, 65535, 32).astype(np.uint16), (16, 1))   # (a 16-bit height, larger than the texture)
+    _picture(top / "002 wide height.png", ramp)
+    _picture(top / "003 nothing normal.png", 128)
+    _picture(top / "notes.png", 0)
+    _picture(lower / "000 wall roughness.png", 50)
+    _picture(lower / "000 wall metallic.png", 30)                           # loses to the top set's packed file
+    _picture(lower / "001 iwa metallic.png", 30, (8, 4))                    # wrong proportions
+    root, views = tmp_path / "store", tmp_path / "views"
+    calls: list[int] = []
+    sets = [str(tmp_path / "top"), str(tmp_path / "lower")]
+    wall, iwa = dxt_key(8, 8, False, TWO_COLOUR_8X8), dxt_key(8, 8, False, TWO_COLOUR_8X8[8:] + TWO_COLOUR_8X8[:8])
+    wide = dxt_key(16, 8, False, WIDE_16X8)
+    grey = lambda channel, key: np.asarray(Image.open(root / "imports" / channel / f"{key}.png"))  # noqa: E731
+
+    result = make_normal_maps([source], root, views_root=views, depth=_luma_depth(calls), sets=sets)
+
+    assert len(calls) == 2   # wall and iwa; wide's normal map comes from its height, without the AI
+    assert result["your_maps"] == 3 and result["unmatched"] == 1
+    assert (grey("roughness", wall) == 200).all() and (grey("metallic", wall) == 90).all()
+    assert (grey("occlusion", wall) == 10).all() and (grey("roughness", iwa) == 0).all()
+    normal = grey("normal", wide)
+    assert normal.shape == (16, 32, 3) and normal[:, 2:-2, 0].max() < 128   # leaning away from the rising height
+    report = (root / "imports-report.txt").read_text(encoding="utf-8")
+    assert "003 nothing normal.png" in report and "notes.png" in report and "8x4" in report
+    assert f"Not used for roughness: {lower / '000 wall roughness.png'}" in report
+    assert f"Not used for metallic: {lower / '000 wall metallic.png'}" in report
+    assert not (root / "imports" / "metallic" / f"{iwa}.png").exists()
+    folder = views / "FFXI" / "Pack" / "ROM" / "1" / "35"
+    assert os.path.samefile(folder / "000 wall roughness.png", root / "imports" / "roughness" / f"{wall}.png")
+    assert os.path.samefile(folder / "002 wide normal.png", root / "imports" / "normal" / f"{wide}.png")
+    assert os.path.samefile(folder / "000 wall normal.png", root / "normals" / f"{wall}.png")
+    assert not (folder / "000 wall color.png").exists()
+
+    before = (root / "imports.jsonl").read_text()
+    calls.clear()
+    make_normal_maps([source], root, views_root=views, depth=_luma_depth(calls), sets=sets)
+    assert calls == [] and (root / "imports.jsonl").read_text() == before
+
+    (top / "000 wall roughness.png").unlink()   # the lower set's file takes over
+    make_normal_maps([source], root, views_root=views, depth=_luma_depth(calls), sets=sets)
+    assert (grey("roughness", wall) == 50).all()
+
+    result = make_normal_maps([source], root, views_root=views, depth=_luma_depth(calls), sets=[])
+    assert len(calls) == 1 and not result.get("your_maps")   # without the set, the AI makes wide's maps
+    assert not list((root / "imports").rglob("*.png")) and not (folder / "000 wall roughness.png").exists()
+    assert not (root / "imports-report.txt").exists()
+    assert os.path.samefile(folder / "002 wide normal.png", root / "normals" / f"{wide}.png")
+
+
+def test_without_the_ai_a_run_takes_in_players_maps_and_colour_pictures(tmp_path: Path) -> None:
+    source = _wall_iwa_wide(tmp_path)
+    _picture(tmp_path / "set" / "ROM" / "1" / "35" / "000 wall height.png", 30000)
+    root, views = tmp_path / "store", tmp_path / "views"
+
+    def no_ai(rgb: np.ndarray) -> np.ndarray:
+        raise AssertionError("the model ran")
+
+    result = make_normal_maps([source], root, views_root=views, depth=no_ai, sets=[str(tmp_path / "set")],
+                              generate=False, colors=True)
+    wall, wide = dxt_key(8, 8, False, TWO_COLOUR_8X8), dxt_key(16, 8, False, WIDE_16X8)
+    assert result["your_maps"] == 1 and result["made"] == 0 and not list((root / "normals").iterdir())
+    assert np.asarray(Image.open(root / "imports" / "normal" / f"{wall}.png"))[..., 2].min() == 255   # flat height
+    assert Image.open(root / "colors" / f"{wide}.png").size == (16, 8)
+    folder = views / "FFXI" / "Pack" / "ROM" / "1" / "35"
+    assert os.path.samefile(folder / "002 wide color.png", root / "colors" / f"{wide}.png")
+    assert {path.name for path in folder.iterdir()} == {
+        "000 wall color.png", "000 wall height.png", "000 wall normal.png", "001 iwa color.png", "002 wide color.png"}
+
+    make_normal_maps([source], root, views_root=views, depth=no_ai, sets=[str(tmp_path / "set")], generate=False)
+    assert not (root / "colors").exists() and not (folder / "002 wide color.png").exists()
+
+    # Texture Foundry's own folders are never read as a set.
+    make_normal_maps([source], root, views_root=views, depth=no_ai, sets=[str(views)], generate=False)
+    assert not list((root / "imports").rglob("*.png"))
+
+
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+def test_xiris_pack_carries_players_roughness_and_metal_at_their_size(tmp_path: Path) -> None:
+    source = _wall_iwa_wide(tmp_path)
+    folder = tmp_path / "set" / "ROM" / "1" / "35"
+    _picture(folder / "000 wall rma.png", (200, 40, 0), (16, 16), "RGB")   # larger than the 8x8 texture
+    _picture(folder / "002 wide occlusion.png", 99, (16, 8))                # nothing XIris reads: no file of its own
+    root = tmp_path / "store"
+    calls: list[int] = []
+    make_normal_maps([source], root, texconv=TEXCONV, depth=_luma_depth(calls), sets=[str(tmp_path / "set")])
+    wall, iwa = dxt_key(8, 8, False, TWO_COLOUR_8X8), dxt_key(8, 8, False, TWO_COLOUR_8X8[8:] + TWO_COLOUR_8X8[:8])
+
+    vmat = (root / "xiris" / "maps" / wall[:2] / f"{wall}.vmat").read_bytes()
+    _, _, width, height, levels = struct.unpack_from("<4sIIII", vmat)
+    assert (width, height, levels) == (16, 16, 3)
+    chain = 16 * 16 + 4 * 16 + 1 * 16
+    second = vmat[20 + chain:]
+    assert len(second) == chain and abs(second[0] - 200) <= 1 and abs(second[8] - 40) <= 1   # red and green endpoints
+    other = (root / "xiris" / "maps" / iwa[:2] / f"{iwa}.vmat").read_bytes()
+    assert other[20 + 4 * 16 + 16:][:2] == bytes([107, 107])   # Texture Foundry's own: the flat 0.42
+
+    (folder / "000 wall rma.png").unlink()
+    make_normal_maps([source], root, texconv=TEXCONV, depth=_luma_depth(calls), sets=[str(tmp_path / "set")])
+    vmat = (root / "xiris" / "maps" / wall[:2] / f"{wall}.vmat").read_bytes()
+    assert struct.unpack_from("<4sIIII", vmat)[2:4] == (8, 8)   # back to the generated maps
+
+    fresh = make_normal_maps([source], tmp_path / "fresh", texconv=TEXCONV, depth=_luma_depth(calls),
+                             sets=[str(tmp_path / "set")], generate=False)
+    assert fresh["your_maps"] == 1 and fresh["xiris_maps"] == 0   # only occlusion: nothing for XIris yet
 
 
 def test_prune_removes_only_unused_maps_and_waits_for_unread_sources(tmp_path: Path) -> None:

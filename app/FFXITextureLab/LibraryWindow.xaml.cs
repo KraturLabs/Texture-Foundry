@@ -2258,7 +2258,10 @@ public partial class LibraryWindow : Window
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            // Keep the Treatment card static if preparation fails.
+            preparing?.CompleteAndClose();
+            preparing = null;
+            IsEnabled = true;
+            ShowError("Compare Samples stopped", FriendlyEnhancementFailure(error.Message));
         }
         finally
         {

@@ -43,11 +43,16 @@
                 </CheckBox>
                 <TextBlock Text="Additional texture folders" Foreground="{StaticResource InkBrush}" FontSize="12"
                            FontWeight="SemiBold" Margin="0,14,0,0"/>
-                <TextBlock Text="Folders must follow the game's ROM directory structure."
+                <TextBlock Text="Folders follow the game's ROM directory structure. They can hold game files, your own maps (named like the ones in the Normal Maps folder), or both. Your maps win over generated ones; the higher folder wins."
                            Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 <StackPanel x:Name="FoldersPanel" Margin="0,4,0,0"/>
                 <Button Content="Add folder…" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
                         Margin="0,6,0,0" Click="AddFolderButton_Click"/>
+                <CheckBox x:Name="ColorsCheckBox" Margin="0,12,0,0" Checked="ColorsOption_Changed"
+                          Unchecked="ColorsOption_Changed">
+                    <TextBlock Text="Also save colour pictures to paint on (each texture as the game draws it, beside its maps; uses disk space)"
+                               TextWrapping="Wrap"/>
+                </CheckBox>
 
                 <TextBlock Text="XIRIS INTEGRATION" Style="{StaticResource EyebrowText}" Margin="0,22,0,0"/>
                 <TextBlock Text="Connect Texture Foundry to XIris to use generated normal maps for enhanced surface detail and lighting."

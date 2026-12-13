@@ -9,14 +9,19 @@ namespace FFXITextureLab.Core;
 public sealed record NormalMapSource(string Path, string RelativePath, string? Sha256, string View);
 
 /// <summary>One normal-map worker run: its sources, the store and link folders, whether the XIris pack is kept,
-/// whether maps made with an older recipe are made again, or (Prune) whether unused maps are removed instead.</summary>
+/// whether maps made with an older recipe are made again, or (Prune) whether unused maps are removed instead. Sets
+/// are folders that may hold players' own maps, top first; Generate says whether the AI makes maps (Make normal maps)
+/// and Colors whether each texture's colour picture is kept.</summary>
 public sealed record NormalMapJob(
     IReadOnlyList<NormalMapSource> Sources,
     string StoreRoot,
     string ViewRoot,
     bool Xiris,
     bool RemakeOlder = false,
-    bool Prune = false);
+    bool Prune = false,
+    IReadOnlyList<string>? Sets = null,
+    bool Generate = true,
+    bool Colors = false);
 
 /// <summary>normal_maps.status: maps per type, maps made with an older recipe, bytes on disk.</summary>
 public sealed record NormalMapStatus(
@@ -80,7 +85,15 @@ public sealed partial class FederatedLibrary
         set => SetNormalMapSetting("normal_maps_originals", value ? "on" : "off");
     }
 
-    /// <summary>Folders of DATs (laid out like ROM\...) the person added.</summary>
+    /// <summary>Also keep each texture's colour picture beside its maps, for people who paint their own. Off unless
+    /// turned on.</summary>
+    public bool NormalMapsSaveColors
+    {
+        get => NormalMapSetting("normal_maps_colors") == "on";
+        set => SetNormalMapSetting("normal_maps_colors", value ? "on" : "off");
+    }
+
+    /// <summary>Folders of DATs, of players' own maps, or both (laid out like ROM\...) the person added.</summary>
     public IReadOnlyList<string> NormalMapFolders
     {
         get => ReadList("normal_map_folders");
@@ -180,6 +193,46 @@ public sealed partial class FederatedLibrary
             sources.AddRange(FolderSources(folder, name));
         }
         return sources;
+    }
+
+    /// <summary>Folders that may hold players' own maps, top first: the added folders, then the enabled games' other
+    /// XIPivot packs when those are included. Texture Foundry's own map folders are never read as a set.</summary>
+    public IReadOnlyList<string> NormalMapSets()
+    {
+        var sets = NormalMapFolders.Where(Directory.Exists).Select(Path.GetFullPath).ToList();
+        if (NormalMapsIncludeOverlays)
+        {
+            foreach (var location in Locations().Where(location => location.Enabled))
+            {
+                sets.AddRange(OtherXipivotPacks(location.Id).Select(pack => pack.Folder));
+            }
+        }
+        return sets.Distinct(StringComparer.OrdinalIgnoreCase).Where(folder => !IsNormalMapFolder(folder)).ToArray();
+    }
+
+    /// <summary>Inside, or holding, the store or the browse folders: a set there would read Texture Foundry's own
+    /// maps back as the player's.</summary>
+    public bool IsNormalMapFolder(string folder) =>
+        new[] { NormalMapRoot, NormalMapViewRoot }.Any(own => IsPathInside(folder, own) || IsPathInside(own, folder));
+
+    /// <summary>Whether a folder holds pictures a set can use (PNG, TGA or TIFF), not following links.</summary>
+    public static bool HasMapPictures(string folder)
+    {
+        string[] extensions = [".png", ".tga", ".tif", ".tiff"];
+        try
+        {
+            return Directory.EnumerateFiles(folder, "*", new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                })
+                .Any(file => extensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>The XIPivot packs an enabled game's launchers list, other than Texture Foundry's own.</summary>

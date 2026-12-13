@@ -2129,9 +2129,11 @@ class _SharedCleanerFactory:
         setter(mode)
 
     def release_transient_memory(self) -> None:
+        """Between DAT batches; a cleaner may keep what is costly to rebuild (DirectML sessions)."""
         if self._cleaner is None:
             return
-        release = getattr(self._cleaner, "release_transient_memory", None)
+        release = getattr(self._cleaner, "release_between_batches", None) or getattr(
+            self._cleaner, "release_transient_memory", None)
         if callable(release):
             release()
 
@@ -4286,7 +4288,8 @@ def main() -> None:
             else:
                 result = make_normal_maps(list(job["sources"]), root, views_root=views, texconv=texconv,
                                           remake_older=bool(job.get("remakeOlder")), event=_event,
-                                          pause_after=pause_after)
+                                          pause_after=pause_after, sets=list(job.get("sets") or []),
+                                          generate=job.get("generate", True), colors=bool(job.get("colors")))
                 message = ""   # (no text: the run's own "N made, N failed" summary stays the last line shown)
             _event(message, kind="result", **result)
         elif args.command == "normal-maps-status":

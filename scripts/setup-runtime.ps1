@@ -24,10 +24,19 @@ try {
     }
     else {
         # Choose the build from the cards Windows reports, before any download: an NVIDIA card gets CUDA (as in
-        # 1.0); any other real card (AMD, Intel, the graphics in a processor) gets DirectML.
+        # 1.0); any other real card (AMD, Intel, the graphics in a processor) gets DirectML. The pinned CUDA
+        # PyTorch (cu130) runs compute capability 7.5 and newer only (RTX 20 / GTX 16 onward), so older NVIDIA
+        # cards (GTX 900/1000, Titan V) get DirectML too. No answer from nvidia-smi keeps CUDA.
         $adapters = @(Get-CimInstance Win32_VideoController | ForEach-Object Name | Where-Object { $_ })
         if ($Flavor -eq 'auto') {
-            if ($adapters | Where-Object { $_ -match 'NVIDIA' }) { $Flavor = 'cuda' }
+            if ($adapters | Where-Object { $_ -match 'NVIDIA' }) {
+                try { $capabilities = @(& nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null | ForEach-Object { [double]$_ }) } catch { $capabilities = @() }
+                if ($capabilities.Count -and -not ($capabilities | Where-Object { $_ -ge 7.5 })) {
+                    Write-Host 'This NVIDIA card is older than the CUDA build supports (RTX 20 / GTX 16 and newer).'
+                    $Flavor = 'directml'
+                }
+                else { $Flavor = 'cuda' }
+            }
             elseif ($adapters | Where-Object { $_ -notmatch 'Microsoft Basic|Virtual|Remote' }) { $Flavor = 'directml' }
             else { throw "Texture Foundry needs a graphics card. Detected: $($adapters -join ', '). No packages were installed." }
         }
@@ -46,7 +55,7 @@ try {
         & $base -I -m venv $runtime.Root
         Assert-Exit 'Private runtime creation'
         $python = $runtime.Python
-        & $python -m pip install --no-index --find-links (Join-Path $releaseRoot 'runtime\wheels') --requirement (Join-Path $releaseRoot 'requirements.txt') 'ffxi-texture-lab==1.1.0'
+        & $python -m pip install --no-index --find-links (Join-Path $releaseRoot 'runtime\wheels') --requirement (Join-Path $releaseRoot 'requirements.txt') 'ffxi-texture-lab==1.1.1'
         Assert-Exit 'Application runtime installation'
         if ($Flavor -eq 'cuda') {
             # The pinned CUDA stack comes from PyTorch's own index and needs Internet access.

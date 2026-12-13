@@ -29,6 +29,7 @@ public partial class NormalMapsWindow : Window
         _loading = true;
         OverlaysCheckBox.IsChecked = Library.NormalMapsIncludeOverlays;
         OriginalsCheckBox.IsChecked = Library.NormalMapsIncludeOriginals;
+        ColorsCheckBox.IsChecked = Library.NormalMapsSaveColors;
         _loading = false;
         FoldersPanel.Children.Clear();
         foreach (var folder in Library.NormalMapFolders)
@@ -131,13 +132,21 @@ public partial class NormalMapsWindow : Window
 
     private void AddFolderButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog { Title = "Select a folder of FFXI game files (it should contain ROM folders)" };
+        var dialog = new OpenFolderDialog { Title = "Select a folder of FFXI game files or your own maps (it should contain ROM folders)" };
         if (dialog.ShowDialog(this) != true) return;
         var folder = dialog.FolderName;
-        if (!Directory.EnumerateFiles(folder, "*.DAT", SearchOption.AllDirectories).Any())
+        if (Library.IsNormalMapFolder(folder))
         {
-            FoundryMessageWindow.ShowMessage(this, "No game files there",
-                "That folder has no .DAT files. Select a folder that follows the game's ROM directory structure, such as an XIPivot pack.");
+            FoundryMessageWindow.ShowMessage(this, "That's Texture Foundry's own folder",
+                $"Texture Foundry rebuilds the {FederatedLibrary.NormalMapViewFolderName} folder after each run. Copy " +
+                "the maps you want to change to a folder of your own, edit them there, and add that folder.");
+            return;
+        }
+        if (!Directory.EnumerateFiles(folder, "*.DAT", SearchOption.AllDirectories).Any() &&
+            !FederatedLibrary.HasMapPictures(folder))
+        {
+            FoundryMessageWindow.ShowMessage(this, "No game files or maps there",
+                "That folder has no .DAT files and no PNG, TGA or TIFF maps. Select a folder that follows the game's ROM directory structure, such as an XIPivot pack.");
             return;
         }
         if (!Library.NormalMapFolders.Contains(folder, StringComparer.OrdinalIgnoreCase))
@@ -156,11 +165,21 @@ public partial class NormalMapsWindow : Window
         _ = RefreshAsync();
     }
 
+    private void ColorsOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        Library.NormalMapsSaveColors = ColorsCheckBox.IsChecked == true;
+        ActionText.Text = Library.NormalMapsSaveColors
+            ? $"Saved. The colour pictures appear in the {FederatedLibrary.NormalMapViewFolderName} folder as color.png."
+            : "Saved. The colour pictures are being deleted.";
+        _ = RestartNormalMapsAsync();
+    }
+
     private void SourcesChanged()
     {
         ActionText.Text = Library.NormalMapsEnabled
             ? "Saved. Normal maps are being updated."
-            : "Saved. Turn on Make normal maps on the Enhance page to generate them.";
+            : "Saved. Your own maps are taken in now; turn on Make normal maps on the Enhance page to generate the rest.";
         _ = RestartNormalMapsAsync();
     }
 
@@ -268,8 +287,9 @@ public partial class NormalMapsWindow : Window
     private async void DeleteAllButton_Click(object sender, RoutedEventArgs e)
     {
         if (!FoundryMessageWindow.Confirm(this, "Delete all normal maps?",
-                $"This deletes every normal and height map Texture Foundry made, and the {FederatedLibrary.NormalMapViewFolderName} " +
-                "folder. XIris installs using them go back to what they had before. The maps can be made again later.",
+                $"This deletes every map and colour picture Texture Foundry made or copied, and the {FederatedLibrary.NormalMapViewFolderName} " +
+                "folder. Your own map folders are not touched. XIris installs using the maps go back to what they had " +
+                "before. The maps can be made again later.",
                 "Delete all normal maps"))
         {
             return;

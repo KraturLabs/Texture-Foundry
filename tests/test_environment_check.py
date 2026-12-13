@@ -21,7 +21,7 @@ def test_package_check_accepts_exact_pins_and_reports_drift(tmp_path: Path, monk
         "numpy": "2.5.2",
         "torch": environment_check.EXPECTED_TORCH[engine],
         "torchvision": environment_check.EXPECTED_TORCHVISION[engine],
-        "ffxi-texture-lab": "1.1.0",
+        "ffxi-texture-lab": "1.1.1",
     }
 
     assert environment_check.package_mismatches(tmp_path, versions.__getitem__) == []

@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using FFXITextureLab.Core;
 using Xunit;
 
@@ -42,6 +44,22 @@ public sealed class PackagedEnvironmentTests
             Directory.Delete(environment.Root, true);
             Directory.Delete(release, true);
         }
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void AncestorCheckIgnoresAppSandboxSidsButNotUsers()
+    {
+        static FileSystemAccessRule Rule(string sid, FileSystemRights rights, PropagationFlags propagation = PropagationFlags.None) =>
+            new(new SecurityIdentifier(sid), rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, propagation, AccessControlType.Allow);
+
+        // A capability SID with full control on C:\, as some PCs have.
+        Assert.False(PackagedEnvironment.UnsafeAncestorRule(Rule("S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176", FileSystemRights.FullControl)));
+        Assert.False(PackagedEnvironment.UnsafeAncestorRule(Rule("S-1-15-2-1", FileSystemRights.FullControl)));
+        Assert.True(PackagedEnvironment.UnsafeAncestorRule(Rule("S-1-5-32-545", FileSystemRights.FullControl)));
+        Assert.True(PackagedEnvironment.UnsafeAncestorRule(Rule("S-1-5-11", FileSystemRights.Delete)));
+        Assert.False(PackagedEnvironment.UnsafeAncestorRule(Rule("S-1-5-32-545", FileSystemRights.ReadAndExecute)));
+        Assert.False(PackagedEnvironment.UnsafeAncestorRule(Rule("S-1-5-11", FileSystemRights.Modify, PropagationFlags.InheritOnly)));
     }
 
     [Fact]

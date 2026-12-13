@@ -3,7 +3,12 @@
 The output folder is plain files any renderer or tool can use (see README_TEXT). The recipe is the one chosen
 on 2026-11-29: PBRFusion 4 height of the texture wrapped 1/8 a side, blended across its own edges so a repeating
 texture has no crease, as float (no 256 steps), slope matched to a 512 texture, the PBRFusion node's own smoothing
-and strength, then 20 % of the picture's brightness at its own pixel slope. PBRFusion 4: NightRaven109/PBRFusion4
+and strength, then a share of the picture's brightness at its own pixel slope: 20 % then, 10 % since 2026-12-05
+(the 20 % cut the joints between stones too deep), with a 3-pixel median on the height since 2026-12-12
+(it took a sawtooth off every crack). Also since 2026-12-12, for the game's own dim, low-contrast textures (Lower
+Jeuno's floor showed only a few of its stones): the model sees a local-contrast copy of the picture, the thin light
+lines between stones are carved into the height as grooves, and the normal map keeps only detail smaller than a
+16th of the texture, as XIris's heights already did. PBRFusion 4: NightRaven109/PBRFusion4
 (Apache-2.0); the model loading below follows its ComfyUI node (Night1099/COMFYUI-PBRFusion4, Apache-2.0).
 """
 from __future__ import annotations
@@ -22,14 +27,20 @@ from .extract_dat import BLOCK_HEADER_SIZE, BLOCK_PADDING, decode_dxt, scan_text
 
 # A map type's recipe. A newer recipe for a type leaves maps made with an older one in place until someone asks
 # for an update (make_normal_maps remake_older). Roughness will be another type, added without remaking these.
-NORMAL_RECIPE = "pbrfusion4-fixed-mix0.2-v1"
-HEIGHT_RECIPE = "pbrfusion4-seamless-height-v1"
+NORMAL_RECIPE = "pbrfusion4-local-grout0.15-detail16-median3-mix0.1-v1"
+HEIGHT_RECIPE = "pbrfusion4-local-grout0.15-median3-height-v1"
 MAP_TYPES = {"normal": NORMAL_RECIPE, "height": HEIGHT_RECIPE}
 STORE_FOLDERS = {"normal": "normals", "height": "heights"}
-MIX = 0.2
+MIX = 0.1
 MAX_SIDE = 1024      # PBRFusion's own working size: a bigger map has no more depth detail
 REF = 512            # the slope of a texture this many pixels across is unchanged by the size match
 WRAP = 1 / 8         # wrap padding, as a share of each side
+# How deep the light lines between stones are carved, as a share of the height's range. At 0.15 Lower Jeuno's floor
+# kept nearly every stone of its painted pattern; 0.25 turned scratches into cuts (2026-12-12).
+GROUT = 0.15
+# Maps keep only detail smaller than a 16th of the texture (2026-12-12): the model's broad slopes slid whole walls in
+# XIris and drew dark bands along ledges, and soaked up the strength while the stones stayed flat.
+DETAIL = 1 / 16
 # Surface textures (zone models, ships, character and gear). Effects, UI and the like get no map.
 SURFACE_CATEGORIES = {"model", "ship", "ship_f", "tim", "timws"}
 # GPU memory, measured on an RTX 5090: the model holds 1.82 GiB, and one pass adds 3,460 bytes live per working
@@ -44,8 +55,39 @@ PASS_BYTES_PER_PIXEL = 4_200
 DIRECTML_GRAPH = "pbrfusion4-depth-fp16.onnx"
 DIRECTML_MODEL_BYTES = 1_950 * 1024**2
 DIRECTML_PASS_BYTES_PER_PIXEL = 10_240
-VIEW_SUFFIXES = (" normal.png", " height.png")
-XIRIS_ROUGHNESS = 107   # 0.42, XIris's median roughness, which its shader treats as no change
+XIRIS_ROUGHNESS = 107   # 0.42, XIris's median roughness: filler for XIris builds that don't read pack.ini (1.0.14)
+# The pack's own word on what its maps hold (owner, 2026-12-12): roughness is left to XIris's own values (its material
+# table and finish grids), since a pack's flat 0.42 replaced them for every texture it covers (wood's 0.84, metal's
+# 0.13), and other packs may or may not carry real roughness. Metal too (owner, 2026-12-12): XIris labels it itself
+# (scenery labels, finish grids, characters' gear) and reads no pack's metal yet; our metal chain is all zeros, so this
+# keeps it from ever overriding those labels. Written beside index.bin; an XIris build that reads it keeps its own
+# values for this pack, older ones ignore it and use the 0.42 as before.
+XIRIS_PACK_INI = ("; What this pack's maps hold besides normals (Texture Foundry). none: XIris keeps its own.\n"
+                  "roughness = none\nmetal = none\n")
+# XIris's parallax heights keep only detail smaller than a 64th of the texture (2026-12-12): the model's broad slopes
+# slid whole walls and drew dark bands along ledges in game, and at a 16th its mid-sized guesses (darker patches of
+# colour) still made blobs across Jeuno's stone floors, while each stone keeps its depth at a 64th. That leaves about
+# half the spread, so it is doubled (Jeuno's 322 heights average a 16th's spread again), softly limited at 0 and 1.
+XIRIS_HEIGHT_BLUR = 1 / 64
+XIRIS_HEIGHT_GAIN = 2.0
+XIRIS_HEIGHT_RECIPE = "detail64-gain2-v1"   # written to xiris/heights-recipe.txt; another value remakes every .vhgt
+XIRIS_MAX_FILE = 64 * 1024**2   # XIris reads a map file of at most this (material_read_file)
+
+# Players' own maps (docs/architecture/BYO_MATERIAL_MAPS_PLAN.md): folders laid out like the browse folders below
+# <game>/<source>/, "ROM/<folder>/<file>/<block> <texture> <word>.png", matched to textures by DAT path and texture
+# name. The last word says what the file holds; a packed word spells its channels in red, green, blue, alpha order.
+# Texture Foundry keeps its own copy, a picture per channel and texture (imports/<channel>/<key>.png), and never
+# changes the player's files.
+IMPORT_CHANNELS = ("normal", "height", "roughness", "metallic", "occlusion", "emissive")
+IMPORT_WORDS = {"normal": {"normal": "rgb"}, "height": {"height": "grey"}, "roughness": {"roughness": "grey"},
+                "smoothness": {"smoothness": "grey"}, "gloss": {"smoothness": "grey"},
+                "metallic": {"metallic": "grey"}, "occlusion": {"occlusion": "grey"}, "emissive": {"emissive": "rgb"}}
+PACKED_LETTERS = {"ao": "occlusion", "a": "occlusion", "o": "occlusion", "r": "roughness", "s": "smoothness",
+                  "g": "smoothness", "m": "metallic", "e": "emissive", "x": None}
+IMPORT_EXTENSIONS = {".png", ".tga", ".tif", ".tiff"}
+MAX_IMPORT_SIDE = 16384   # a shared set is untrusted: nothing bigger is read
+VIEW_TYPES = ("normal", "height", "roughness", "metallic", "occlusion", "emissive", "color")
+VIEW_SUFFIXES = tuple(f" {view_type}.png" for view_type in VIEW_TYPES)
 
 README_TEXT = r"""Normal and height maps made by FFXI Texture Foundry (experimental).
 
@@ -64,9 +106,23 @@ normal.png  RGB normal map, DirectX convention: red is +u (right), green is +v (
 height.png  16-bit grayscale height the normal map was made from, white = high. For parallax or
             displacement effects.
 
-Maps are at most 1024 pixels a side, in the texture's proportions. Everything here is a hard link to
-Texture Foundry's own copy, so it takes no extra space; Texture Foundry rebuilds these folders after each
-run, so keep your own files elsewhere.
+Maps Texture Foundry makes are at most 1024 pixels a side, in the texture's proportions. Everything here
+is a hard link to Texture Foundry's own copy, so it takes no extra space; Texture Foundry rebuilds these
+folders after each run, so keep your own files elsewhere: never save into this folder.
+
+Your own maps: a folder you add in Normal map settings (or a XIPivot pack you use) can hold maps you made,
+laid out like this folder below <game>\<source>\: ROM\<folder>\<file>\<block> <texture> <map>.png. They are
+matched by the DAT path and the texture's name, so one set fits anyone's upscale at any Detail. <map> is
+normal, height, roughness, smoothness (or gloss), metallic, occlusion or emissive, or a packed file whose
+name spells its channels in red, green, blue, alpha order: orm, arm, rma, mrao, meso (o or ao occlusion,
+r roughness, s or g smoothness, m metallic, e emissive, x unused). PNG, TGA or TIFF, 8- or 16-bit, in the
+texture's proportions, at any size. Your maps win over the ones Texture Foundry makes and show up here
+beside them (roughness.png and so on), through Texture Foundry's own copy; your files are never changed.
+A height map of yours without a normal map gets a normal map made from it. Problems are listed in
+imports-report.txt in Texture Foundry's normal-maps folder.
+
+color.png (with "Also save colour pictures to paint on" ticked) is each texture as the game draws it, at its
+own size: copy a texture's folder elsewhere, paint, and save your maps there with the names already right.
 """
 
 M64 = (1 << 64) - 1
@@ -283,20 +339,29 @@ def maps_from(height: np.ndarray, rgb: np.ndarray, mix: float = MIX) -> tuple[np
     import cv2
     rows, columns = height.shape
     p = 16
-    low, high = np.percentile(height, [0.5, 99.5])
-    t = np.clip((height - low) / max(high - low, 1e-6), 0, 1).astype(np.float32)
-    t = cv2.bilateralFilter(np.pad(t, p, mode="wrap"), 10, 50 / 255, 50)
 
-    def sobel(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:   # 8 x the slope a pixel, along u and v
-        du, dv = np.roll(a, -1, 1) - np.roll(a, 1, 1), np.roll(a, -1, 0) - np.roll(a, 1, 0)
-        return 2 * du + np.roll(du, 1, 0) + np.roll(du, -1, 0), 2 * dv + np.roll(dv, 1, 1) + np.roll(dv, -1, 1)
+    def stretch(a: np.ndarray) -> np.ndarray:
+        low, high = np.percentile(a, [0.5, 99.5])
+        return np.clip((a - low) / max(high - low, 1e-6), 0, 1).astype(np.float32)
+
+    # Thin lines lighter than what is around them (the grout between stones) become grooves.
+    light = cv2.cvtColor(local_contrast(rgb), cv2.COLOR_RGB2LAB)[..., 0].astype(np.float32) / 255
+    grout = cv2.morphologyEx(np.pad(light, 8, mode="wrap"), cv2.MORPH_TOPHAT,
+                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    grout = cv2.GaussianBlur(grout, (0, 0), 0.8)[8:-8, 8:-8]
+    grout /= max(float(np.percentile(grout, 99.5)), 1e-6)
+    t = stretch(stretch(height) - GROUT * grout)
+    t = cv2.bilateralFilter(np.pad(t, p, mode="wrap"), 10, 50 / 255, 50)
+    # The model leaves a crack's edge as a ragged fringe of single pixels, which lights as a sawtooth along every crack
+    # (2026-12-12, Lower Jeuno's cobbles); a 3-pixel median takes the fringe and keeps the stones and the cracks' depth.
+    t = cv2.medianBlur(t, 3)
 
     k = max(rows, columns) / REF
-    gu, gv = sobel(t)
+    gu, gv = _sobel(np.pad(less_broad(t[p:-p, p:-p]), p, mode="wrap"))
     gu, gv = gu * k * (1 - mix), gv * k * (1 - mix)
     if mix:   # the brightness is fine grain: its slope stays a pixel's, whatever the texture's size
         value = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[..., 2].astype(np.float32) / 255
-        bu, bv = sobel(np.pad(value, p, mode="wrap"))
+        bu, bv = _sobel(np.pad(value, p, mode="wrap"))
         gu, gv = gu + bu * mix, gv + bv * mix
     n = np.stack([-gu * 2, -gv * 2, np.ones_like(t)], -1)[p:-p, p:-p]   # DirectX: y toward +v
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
@@ -304,12 +369,37 @@ def maps_from(height: np.ndarray, rgb: np.ndarray, mix: float = MIX) -> tuple[np
     return normal, (np.clip(t[p:-p, p:-p], 0, 1) * 65535 + 0.5).astype(np.uint16)
 
 
+def _sobel(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """8 x the slope a pixel, along u and v, wrapping round the edges."""
+    du, dv = np.roll(a, -1, 1) - np.roll(a, 1, 1), np.roll(a, -1, 0) - np.roll(a, 1, 0)
+    return 2 * du + np.roll(du, 1, 0) + np.roll(du, -1, 0), 2 * dv + np.roll(dv, 1, 1) + np.roll(dv, -1, 1)
+
+
+def normal_from_height(height: np.ndarray) -> np.ndarray:
+    """A player's height (0 to 1, white high) -> DirectX normal map, its slope matched to the texture's size as
+    maps_from's, with nothing taken away or added (no grout, smoothing, detail filter or colour)."""
+    gu, gv = _sobel(height.astype(np.float32))
+    k = max(height.shape) / REF
+    n = np.stack([-gu * 2 * k, -gv * 2 * k, np.ones_like(gu)], -1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    return ((n + 1) * 127.5 + 0.5).astype(np.uint8)
+
+
 def normal_and_height(rgb: np.ndarray, depth: Callable[[np.ndarray], np.ndarray],
                       mix: float = MIX) -> tuple[np.ndarray, np.ndarray]:
     rows, columns = rgb.shape[:2]
     pad_rows, pad_columns = round(rows * WRAP), round(columns * WRAP)
     wrapped = np.pad(rgb, ((pad_rows, pad_rows), (pad_columns, pad_columns), (0, 0)), mode="wrap")
-    return maps_from(seamless(depth(wrapped), pad_rows, pad_columns), rgb, mix)
+    return maps_from(seamless(depth(local_contrast(wrapped)), pad_rows, pad_columns), rgb, mix)
+
+
+def local_contrast(rgb: np.ndarray) -> np.ndarray:
+    """The picture with its lightness stretched region by region (CLAHE), so the model and the grout carving see
+    stones a dim texture paints in a few shades. Only the maps use it; the texture itself is unchanged."""
+    import cv2
+    lab = cv2.cvtColor(np.ascontiguousarray(rgb, dtype=np.uint8), cv2.COLOR_RGB2LAB)
+    lab[..., 0] = cv2.createCLAHE(2.0, (8, 8)).apply(lab[..., 0])
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
 
 
 def _read_lines(path: Path) -> list[dict]:
@@ -357,7 +447,7 @@ class Store:
         self.root = root
         for folder in STORE_FOLDERS.values():
             (root / folder).mkdir(parents=True, exist_ok=True)
-        self.maps_log, self.dats_log = root / "maps.jsonl", root / "dats.jsonl"
+        self.maps_log, self.dats_log, self.imports_log = root / "maps.jsonl", root / "dats.jsonl", root / "imports.jsonl"
         self.maps: dict[tuple[str, str], dict] = {}
         self.dats: dict[str, dict] = {}
         old = root / "normals.jsonl"
@@ -374,9 +464,32 @@ class Store:
         for row in _read_lines(self.dats_log):
             if "id" in row and "textures" in row:   # (first-version rows had no texture list: read again)
                 self.dats[row["id"]] = row
+        # The player's maps in use, (key, channel) -> the file and channel it came from (rewritten whole each run).
+        self.imports: dict[tuple[str, str], dict] = {
+            (row["key"], row["channel"]): row for row in _read_lines(self.imports_log) if "key" in row and "channel" in row}
 
     def path(self, key: str, map_type: str) -> Path:
         return self.root / STORE_FOLDERS[map_type] / f"{key}.png"
+
+    def imported(self, key: str, channel: str) -> Path:
+        return self.root / "imports" / channel / f"{key}.png"
+
+    def color(self, key: str) -> Path:
+        return self.root / "colors" / f"{key}.png"
+
+    def resolved(self, key: str, map_type: str) -> Path | None:
+        """The map in use for a texture: the player's, else Texture Foundry's (normal and height), else none."""
+        mine = self.imported(key, map_type)
+        if (key, map_type) in self.imports and mine.is_file():
+            return mine
+        made = self.path(key, map_type) if map_type in MAP_TYPES else None
+        return made if made is not None and self.has(key, map_type) and made.is_file() else None
+
+    def save_imports(self, rows: dict[tuple[str, str], dict]) -> None:
+        self.imports = rows
+        temporary = self.imports_log.with_name(self.imports_log.name + ".tmp")
+        temporary.write_text("".join(json.dumps(row) + "\n" for row in rows.values()), encoding="utf-8")
+        os.replace(temporary, self.imports_log)
 
     def has(self, key: str, map_type: str, *, current: bool = False) -> bool:
         row = self.maps.get((key, map_type))
@@ -409,6 +522,7 @@ class Store:
 
 def _save_png(image: np.ndarray, target: Path) -> None:
     from PIL import Image
+    target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.stem}.{os.getpid()}.tmp.png")
     Image.fromarray(image).save(temporary, compress_level=1)
     os.replace(temporary, target)
@@ -427,18 +541,25 @@ def make_normal_maps(
     event: Callable[..., None] = lambda message, **details: None,
     pause_after: Callable[[float], float] = lambda seconds: 0.0,
     max_side: int = MAX_SIDE,
+    sets: Iterable[str] = (),
+    generate: bool = True,
+    colors: bool = False,
 ) -> dict[str, object]:
     """Make the missing normal and height maps for every surface texture in `sources` ({path, relativePath,
-    sha256 (optional), view (optional)}), then refresh the link folders under `views_root` and, with `texconv`,
-    the XIris pack.
+    sha256 (optional), view (optional)}), take in the players' maps from `sets` (folders, top first), then refresh
+    the link folders under `views_root` and, with `texconv`, the XIris pack.
 
     Maps already in the store are kept; with remake_older, maps made with an older recipe are made again. A DAT
     whose textures all have every map type is not read again. A texture that fails or doesn't fit the card gets
-    no line, so a later run tries it again. Stopping (killing the process) loses at most the texture being made."""
+    no line, so a later run tries it again. Stopping (killing the process) loses at most the texture being made.
+    Without `generate` no map is made by the model (and no model is loaded); a texture with a player's height gets
+    none either, since its normal map is made from that height. `colors` keeps each texture's colour picture."""
     import importlib.util
+    import shutil
 
     engine = engine or active_engine()
-    needed = ("cv2", "onnxruntime") if engine == "directml" else ("cv2", "diffusers", "transformers")
+    needed = (("cv2", "onnxruntime") if engine == "directml" else ("cv2", "diffusers", "transformers")) if generate \
+        else ("cv2",)
     missing = [name for name in needed if importlib.util.find_spec(name) is None]
     if missing:
         raise RuntimeError(f"Normal maps need Python packages this installation doesn't have: {', '.join(missing)}. "
@@ -449,13 +570,24 @@ def make_normal_maps(
     counts = {"made": 0, "none": 0, "too_large": 0, "failed": 0, "existing_dats": 0, "dats": len(sources)}
     started = time.perf_counter()
     seen: set[str] = set()
+    if not colors and (root / "colors").is_dir():
+        shutil.rmtree(root / "colors")
+    own = [Path(root).resolve()] + ([Path(views_root).resolve()] if views_root is not None else [])
+    sets = [folder for folder in sets   # (Texture Foundry's own maps are never read back as the player's)
+            if not any(Path(folder).resolve().is_relative_to(path) or path.is_relative_to(Path(folder).resolve())
+                       for path in own)]
+    entries, notes = read_sets(sets)
+    their_heights = {(entry["dat"], entry["label"].lower()) for entry in entries if "height" in entry["channels"]}
     for position, source in enumerate(sources, start=1):
         relative = str(source.get("relativePath") or Path(source["path"]).name)
         event(f"Normal maps: file {position:,} of {len(sources):,}, {counts['made']:,} maps made",
               phase="normal-maps", current=position - 1, total=len(sources))
         try:
             identity = source_identity(source)
-            if identity in seen or store.dat_done(identity, current=remake_older):
+            row = store.dats.get(identity)
+            no_color = colors and row is not None and any(not store.color(key).is_file() for _, _, key, *_ in row["textures"])
+            if identity in seen or (row is not None and (not generate or store.dat_done(identity, current=remake_older))
+                                    and not no_color):
                 counts["existing_dats"] += 1
                 continue
             seen.add(identity)
@@ -465,15 +597,22 @@ def make_normal_maps(
             event(f"Normal maps: could not read {relative}: {error}", phase="normal-maps")
             continue
         listed, complete = [], True
+        dat = relative.replace("\\", "/").lower()
         for block, name, width, height, dxt3, payload in textures:
             key = dxt_key(width, height, dxt3, payload)
             if key is None:
                 continue
-            listed.append([block, name, key])
-            if all(store.has(key, map_type, current=remake_older) for map_type in MAP_TYPES):
+            listed.append([block, name, key, width, height])
+            rgb = None
+            if colors and not store.color(key).is_file():
+                rgb = np.asarray(decode_dxt(payload, width, height, dxt3).convert("RGB"))
+                _save_png(rgb, store.color(key))
+            if (not generate or (dat, _view_label(name).lower()) in their_heights or
+                    all(store.has(key, map_type, current=remake_older) for map_type in MAP_TYPES)):
                 continue
             info = {"key": key, "name": name, "w": width, "h": height, "file": relative}
-            rgb = np.asarray(decode_dxt(payload, width, height, dxt3).convert("RGB"))
+            if rgb is None:
+                rgb = np.asarray(decode_dxt(payload, width, height, dxt3).convert("RGB"))
             none = None
             if (rgb == rgb[0, 0]).all():
                 none = "one colour"   # (its depth would divide by zero; a flat picture needs no map)
@@ -514,10 +653,26 @@ def make_normal_maps(
                 counts["none"] += 1
             for map_type, recipe in MAP_TYPES.items():
                 store.record_map({**info, "type": map_type, "recipe": recipe})
-        # A type is done once every texture has that map; "older" when some were made with an older recipe.
-        done = {map_type: recipe if all(store.has(key, map_type, current=True) for _, _, key in listed) else "older"
-                for map_type, recipe in MAP_TYPES.items()} if complete else {}
+        # A type is done once every texture has that map; "older" when some were made with an older recipe. Textures
+        # left without one (a run without the model, a player's height) leave it out, so a later run reads it again.
+        done = {}
+        for map_type, recipe in MAP_TYPES.items():
+            if complete and all(store.has(key, map_type) for _, _, key, *_ in listed):
+                done[map_type] = recipe if all(store.has(key, map_type, current=True) for _, _, key, *_ in listed) \
+                    else "older"
         store.record_dat({"id": identity, "file": relative, "textures": listed, "done": done})
+    if entries or store.imports:
+        chosen, sizes, lines = match_imports(entries, store, sources)
+        counts["your_maps"], refused = apply_imports(store, chosen, sizes)
+        notes = list(dict.fromkeys(notes + lines + refused))
+        counts["unmatched"] = sum(line.startswith("Matched no texture") for line in lines)
+    report = root / "imports-report.txt"
+    if notes:
+        report.write_text("Your maps that Texture Foundry did not use, and why:\n\n" + "\n".join(notes) + "\n",
+                          encoding="utf-8")
+    else:
+        report.unlink(missing_ok=True)
+    counts["notes"] = len(notes)
     if views_root is not None:
         event("Normal maps: updating the folders…", phase="normal-maps")
         counts["links"] = sync_views(store, sources, views_root)
@@ -528,19 +683,221 @@ def make_normal_maps(
     summary = f"Normal maps: {counts['made']:,} made"
     if counts["too_large"]:
         summary += f", {counts['too_large']:,} too large for this graphics card's memory"
-    event(f"{summary}, {counts['failed']:,} failed.", phase="normal-maps", current=len(sources), total=len(sources))
+    summary += f", {counts['failed']:,} failed"
+    if counts.get("your_maps"):
+        summary += f", your maps on {counts['your_maps']:,} textures"
+    if notes:
+        summary += f", {len(notes):,} of your files not used (imports-report.txt)"
+    event(f"{summary}.", phase="normal-maps", current=len(sources), total=len(sources))
     return {**counts, "root": str(root)}
 
 
-def _view_name(block: int, name: str, map_type: str) -> str:
+def _view_label(name: str) -> str:
     label = (name[8:].strip() or name.strip() or "texture")
-    label = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in label)
-    return f"{block:03d} {label} {map_type}.png"
+    return "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in label)
+
+
+def _view_name(block: int, name: str, map_type: str) -> str:
+    return f"{block:03d} {_view_label(name)} {map_type}.png"
+
+
+def channel_word(word: str) -> dict[str, str | int] | None:
+    """A file name's last word -> {channel: "rgb", "grey" or the picture's channel index}, or None when it says
+    nothing known. A packed word spells its channels in red, green, blue, alpha order (orm, arm, rma, mrao, meso)."""
+    word = word.lower()
+    if word in IMPORT_WORDS:
+        return dict(IMPORT_WORDS[word])
+    channels: dict[str, str | int] = {}
+    at = index = 0
+    while at < len(word):
+        letters = "ao" if word.startswith("ao", at) else word[at]
+        if letters not in PACKED_LETTERS or index > 3:
+            return None
+        channel = PACKED_LETTERS[letters]
+        if channel is not None:
+            if channel in channels:
+                return None
+            channels[channel] = index
+        at, index = at + len(letters), index + 1
+    return channels or None
+
+
+def read_sets(sets: Iterable[str]) -> tuple[list[dict], list[str]]:
+    """Every map file in the players' sets, top set first: its DAT path (from the first folder named ROM...), block,
+    texture label and channels. Only names are read here; links and junctions inside a set are not followed."""
+    entries, problems = [], []
+    for order, folder in enumerate(sets):
+        root = Path(folder)
+        for directory, folders, files in os.walk(root):
+            folders[:] = [name for name in folders if not (os.path.islink(os.path.join(directory, name)) or
+                                                           os.path.isjunction(os.path.join(directory, name)))]
+            parts = Path(directory).relative_to(root).parts
+            at = next((i for i, part in enumerate(parts) if part.upper().startswith("ROM")), None)
+            if at is None:
+                continue
+            dat = "/".join(parts[at:]).lower() + ".dat"
+            for file in files:
+                path = Path(directory, file)
+                if path.suffix.lower() not in IMPORT_EXTENSIONS:
+                    continue
+                words = path.stem.split(" ")
+                if words[-1].lower() == "color":   # (a copied browse folder's colour picture: a colour belongs in a DAT)
+                    continue
+                channels = channel_word(words[-1]) if len(words) >= 3 and words[0].isdigit() else None
+                if channels is None:
+                    problems.append(f"Not used, not named '<block> <texture> <map>' with a map word known: {path}")
+                    continue
+                stat = path.stat()
+                entries.append({"path": str(path), "dat": dat, "block": int(words[0]), "label": " ".join(words[1:-1]),
+                                "set": order, "packed": words[-1].lower() not in IMPORT_WORDS, "channels": channels,
+                                "sig": [stat.st_size, stat.st_mtime_ns]})
+    return entries, problems
+
+
+def match_imports(entries: list[dict], store: Store, sources: list[dict]
+                  ) -> tuple[dict[tuple[str, str], dict], dict[str, tuple[int, int]], list[str]]:
+    """Each set file -> the texture in that slot in every source that has it (by DAT path and texture name; the block
+    number only decides between repeats of a name in one DAT). Returns {(key, channel): winner}, the textures' sizes
+    and the report's lines. The top set wins, and in one set a single-channel file wins over a packed one."""
+    slots: dict[tuple[str, str], list[list[tuple[int, str]]]] = {}
+    sizes: dict[str, tuple[int, int]] = {}
+    for source in sources:
+        try:
+            row = store.dats.get(source_identity(source))
+        except OSError:
+            continue
+        if not row:
+            continue
+        dat = str(source.get("relativePath") or Path(source["path"]).name).replace("\\", "/").lower()
+        here: dict[str, list[tuple[int, str]]] = {}
+        for block, name, key, *size in row["textures"]:
+            here.setdefault(_view_label(name).lower(), []).append((int(block), key))
+            made = store.maps.get((key, "normal")) or {}
+            if size or "w" in made:
+                sizes[key] = tuple(size) if size else (made["w"], made["h"])
+        for label, found in here.items():
+            slots.setdefault((dat, label), []).append(found)
+    chosen: dict[tuple[str, str], tuple[tuple[int, bool], dict]] = {}
+    lines: list[str] = []
+    for entry in entries:
+        keys = {found[0][1] if len(found) == 1 else
+                next((key for block, key in found if block == entry["block"]), found[0][1])
+                for found in slots.get((entry["dat"], entry["label"].lower()), [])}
+        if not keys:
+            lines.append(f"Matched no texture: {entry['path']}")
+            continue
+        rank = (entry["set"], entry["packed"])
+        for key in keys:
+            for channel, take in entry["channels"].items():
+                stored = "roughness" if channel == "smoothness" else channel
+                mine = {"path": entry["path"], "take": take, "invert": channel == "smoothness", "sig": entry["sig"]}
+                won = chosen.get((key, stored))
+                if won is not None and won[1]["path"] != entry["path"]:
+                    lower, upper = (won[1], mine) if rank < won[0] else (mine, won[1])
+                    lines.append(f"Not used for {stored}: {lower['path']} (comes from {upper['path']})")
+                if won is None or rank < won[0]:
+                    chosen[(key, stored)] = (rank, mine)
+    return {slot: mine for slot, (_, mine) in chosen.items()}, sizes, list(dict.fromkeys(lines))
+
+
+def _read_picture(path: Path) -> np.ndarray:
+    """A player's picture as floats 0 to 1, rows x columns x channels (8- or 16-bit)."""
+    from PIL import Image
+    with Image.open(path) as image:
+        if max(image.size) > MAX_IMPORT_SIDE:
+            raise ValueError(f"larger than {MAX_IMPORT_SIDE} pixels a side")
+        if image.mode in ("I", "I;16", "I;16L", "I;16B"):
+            return np.clip(np.asarray(image, dtype=np.float32) / 65535, 0, 1)[..., None]
+        if image.mode == "F":
+            return np.clip(np.asarray(image, dtype=np.float32), 0, 1)[..., None]
+        if image.mode not in ("L", "LA", "RGB", "RGBA"):
+            image = image.convert("RGBA")
+        picture = np.asarray(image, dtype=np.float32) / 255
+    return picture if picture.ndim == 3 else picture[..., None]
+
+
+def _channel(picture: np.ndarray, take: str | int, channel: str, invert: bool) -> np.ndarray:
+    """One channel of a player's picture as Texture Foundry keeps it: RGB for normal and colour emissive, 16-bit for
+    height, 8-bit grey for the rest (smoothness turned into roughness)."""
+    if take == "rgb":
+        rgb = picture[..., :3] if picture.shape[2] >= 3 else np.repeat(picture[..., :1], 3, -1)
+        return (rgb * 255 + 0.5).astype(np.uint8)
+    index = 0 if take == "grey" else int(take)
+    if index >= picture.shape[2]:
+        raise ValueError(f"it has no channel {index + 1} for {channel}")
+    value = 1 - picture[..., index] if invert else picture[..., index]
+    return (value * 65535 + 0.5).astype(np.uint16) if channel == "height" else (value * 255 + 0.5).astype(np.uint8)
+
+
+def _forget_pack(root: Path, key: str) -> None:
+    """Drop a texture's XIris files so the next pack write makes them again from what it now uses."""
+    for suffix in ("vmat", "vhgt"):
+        (root / "xiris" / "maps" / key[:2] / f"{key}.{suffix}").unlink(missing_ok=True)
+
+
+def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict[str, tuple[int, int]]
+                  ) -> tuple[int, list[str]]:
+    """Texture Foundry's own copy of each chosen map, remade when its file changes and removed when it goes, and a
+    normal map made from a player's height where they bring no normal. Returns how many textures use the player's
+    maps and the report's lines."""
+    old, rows, lines = store.imports, {}, []
+    pictures: dict[str, np.ndarray | Exception] = {}
+    copies: dict[tuple[str, str, bool], Path] = {}   # (the same file and channel for several textures: one picture)
+    for (key, channel), mine in sorted(chosen.items()):
+        row = {"key": key, "channel": channel, **mine}
+        target = store.imported(key, channel)
+        if old.get((key, channel)) == row and target.is_file():
+            rows[(key, channel)] = row
+            continue
+        path = mine["path"]
+        try:
+            if path not in pictures:
+                try:
+                    pictures[path] = _read_picture(Path(path))
+                except (OSError, ValueError) as error:
+                    pictures[path] = error
+            picture = pictures[path]
+            if isinstance(picture, Exception):
+                raise picture
+            width, height = sizes.get(key, (picture.shape[1], picture.shape[0]))
+            if abs(picture.shape[0] - picture.shape[1] * height / width) > 1:
+                raise ValueError(f"{picture.shape[1]}x{picture.shape[0]} is not in the texture's proportions "
+                                 f"({width}x{height})")
+            copy = (path, str(mine["take"]), mine["invert"])
+            if copy in copies:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.unlink(missing_ok=True)
+                os.link(copies[copy], target)
+            else:
+                _save_png(_channel(picture, mine["take"], channel, mine["invert"]), target)
+                copies[copy] = target
+        except (OSError, ValueError) as error:
+            lines.append(f"Not used: {path}: {error}")
+            continue
+        _forget_pack(store.root, key)
+        rows[(key, channel)] = row
+    for (key, channel), row in list(rows.items()):
+        if channel != "height" or (key, "normal") in rows:
+            continue
+        made = {"key": key, "channel": "normal", "from": "height", "path": row["path"], "sig": row["sig"]}
+        target = store.imported(key, "normal")
+        if old.get((key, "normal")) != made or not target.is_file():
+            from PIL import Image
+            with Image.open(store.imported(key, "height")) as image:
+                _save_png(normal_from_height(np.asarray(image, dtype=np.float32) / 65535), target)
+            _forget_pack(store.root, key)
+        rows[(key, "normal")] = made
+    for key, channel in old.keys() - rows.keys():
+        store.imported(key, channel).unlink(missing_ok=True)
+        _forget_pack(store.root, key)
+    store.save_imports(rows)
+    return len({key for key, _ in rows}), lines
 
 
 def sync_views(store: Store, sources: list[dict], views_root: Path) -> int:
     """Make <views_root>/<view>/<DAT folder>/<block> <texture> <type>.png hard links to the store for every
-    source with a view, and remove the ones no longer wanted. Only files named like ours are ever removed."""
+    source with a view (the maps in use, the player's or Texture Foundry's, and the colour pictures), and remove the
+    ones no longer wanted. Only files named like ours are ever removed."""
     wanted: dict[Path, Path] = {}
     for source in sources:
         view = source.get("view")
@@ -553,11 +910,11 @@ def sync_views(store: Store, sources: list[dict], views_root: Path) -> int:
         if not row:
             continue
         folder = views_root / view / Path(str(source.get("relativePath") or Path(source["path"]).name)).with_suffix("")
-        for block, name, key in row["textures"]:
-            for map_type in MAP_TYPES:
-                target = store.path(key, map_type)
-                if store.has(key, map_type) and target.is_file():
-                    wanted[folder / _view_name(int(block), name, map_type)] = target
+        for block, name, key, *_ in row["textures"]:
+            for view_type in VIEW_TYPES:
+                target = (store.color(key) if view_type == "color" else store.resolved(key, view_type))
+                if target is not None and target.is_file():
+                    wanted[folder / _view_name(int(block), name, view_type)] = target
     views_root.mkdir(parents=True, exist_ok=True)
     (views_root / "README.txt").write_text(README_TEXT, encoding="utf-8")
     for directory, _, files in os.walk(views_root, topdown=False):
@@ -583,49 +940,173 @@ def sync_views(store: Store, sources: list[dict], views_root: Path) -> int:
     return len(wanted)
 
 
-def _level_bytes(width: int, height: int) -> int:
-    return ((width + 3) // 4) * ((height + 3) // 4) * 16
+def _level_bytes(width: int, height: int, block_bytes: int = 16) -> int:
+    return ((width + 3) // 4) * ((height + 3) // 4) * block_bytes
+
+
+def _mip_chain(dds: bytes, fourcc: bytes, block_bytes: int, key: str) -> tuple[int, int, int, bytes]:
+    """texconv's DDS -> (width, height, levels down to 4 texels a side, those levels' bytes)."""
+    height, width = struct.unpack_from("<II", dds, 12)
+    if dds[:4] != b"DDS " or dds[84:88] != fourcc:
+        raise RuntimeError(f"texconv did not write a {fourcc.decode()} map for {key}.")
+    levels = 1
+    while levels < 16 and (width >> levels) >= 4 and (height >> levels) >= 4:
+        levels += 1
+    chain = sum(_level_bytes(width >> level, height >> level, block_bytes) for level in range(levels))
+    data = dds[128:128 + chain]
+    if len(data) != chain:
+        raise RuntimeError(f"texconv's {fourcc.decode()} map for {key} is shorter than its mip chain.")
+    return width, height, levels, data
+
+
+def less_broad(height: np.ndarray, share: float = DETAIL) -> np.ndarray:
+    """The height less its own wrapped blur at `share` of the longer side: only the detail smaller than that."""
+    import cv2
+    sigma = max(height.shape) * share
+    p = int(3 * sigma) + 1
+    return height - cv2.GaussianBlur(np.pad(height, p, mode="wrap"), (0, 0), sigma)[p:-p, p:-p]
+
+
+def xiris_height(height: np.ndarray) -> np.ndarray:
+    """A store height (0 to 1) -> XIris's parallax height: less its own wrapped blur at XIRIS_HEIGHT_BLUR of the
+    longer side, times XIRIS_HEIGHT_GAIN around 0.5, eased into 0 to 1 (tanh: the few highest and lowest texels
+    keep their order instead of flattening)."""
+    return 0.5 + 0.5 * np.tanh(2 * XIRIS_HEIGHT_GAIN * less_broad(height, XIRIS_HEIGHT_BLUR))
+
+
+def _xiris_height_png(source: Path, target: Path) -> Path:
+    from PIL import Image
+    height = np.asarray(Image.open(source), dtype=np.float32) / 65535
+    _save_png((xiris_height(height) * 65535 + 0.5).astype(np.uint16), target)
+    return target
+
+
+def _xiris_size(sizes: list[tuple[int, int]]) -> tuple[int, int]:
+    """One .vmat holds its maps at one size: the largest given, sides a multiple of 4, halved until the file is
+    within XIris's limit."""
+    width, height = max(sizes, key=lambda size: size[0] * size[1])
+    width, height = max(4, width // 4 * 4), max(4, height // 4 * 4)
+
+    def chain(w: int, h: int) -> int:
+        levels = 1
+        while levels < 16 and (w >> levels) >= 4 and (h >> levels) >= 4:
+            levels += 1
+        return sum(_level_bytes(w >> level, h >> level) for level in range(levels))
+    while 20 + 2 * chain(width, height) > XIRIS_MAX_FILE:
+        width, height = max(4, width // 8 * 4), max(4, height // 8 * 4)
+    return width, height
+
+
+def _sized(path: Path, size: tuple[int, int], mode: str | None = None) -> np.ndarray:
+    import cv2
+    from PIL import Image
+    with Image.open(path) as image:
+        picture = np.asarray(image.convert(mode) if mode else image, dtype=np.float32)
+    if (picture.shape[1], picture.shape[0]) != size:
+        picture = cv2.resize(picture, size, interpolation=cv2.INTER_AREA if picture.shape[1] > size[0] else cv2.INTER_CUBIC)
+    return picture
 
 
 def write_xiris_pack(root: Path, texconv: Path) -> int:
     """<root>/xiris in XIris's material-pack format (XIris src/native/material_maps.hpp): maps/<2 hex>/<key>.vmat,
-    each the normal map's BC5 mip chain down to 4 texels a side plus a flat 0.42 roughness chain, and index.bin
-    ("VMIX", count, sorted (content key, map key) pairs). A .vmat older than its normal map is made again; index.bin
-    is replaced in one step, and XIris reads it when the game starts."""
+    each the normal map's BC5 mip chain down to 4 texels a side plus a roughness / metal chain (red, green) of the
+    same size, and index.bin ("VMIX", count, sorted (content key, map key) pairs). Beside each .vmat, <key>.vhgt holds
+    the height map for parallax: "VHGT", u32 version 1, width, height, levels (the .vmat's), then the BC4_UNORM mip
+    chain (8 bytes a 4x4 block) of xiris_height, white high. XIris 1.0 reads only .vmat files.
+
+    A texture with only Texture Foundry's maps gets a flat 0.42 roughness and no metal; one with a player's maps
+    gets theirs, at the size of the largest map it has (a flat normal where none is given). A file older than what
+    it is made from, or a .vhgt made by another XIRIS_HEIGHT_RECIPE, is made again; index.bin is replaced in one
+    step, and XIris reads it when the game starts. pack.ini says XIris keeps its own roughness and metal
+    (XIRIS_PACK_INI), so a player's roughness shows only in XIris builds that don't read pack.ini (1.0.15 and older)."""
     import subprocess
     pack = root / "xiris"
     store = Store(root)
-    keys = sorted(key for (key, map_type), row in store.maps.items()
-                  if map_type == "normal" and "s" in row and store.path(key, "normal").is_file())
+    theirs = {key for key, _ in store.imports}
+    keys = sorted(theirs | {key for (key, map_type), row in store.maps.items()
+                            if map_type == "normal" and "s" in row and store.path(key, "normal").is_file()})
     vmat = lambda key: pack / "maps" / key[:2] / f"{key}.vmat"   # noqa: E731
-    todo = [key for key in keys
-            if not vmat(key).is_file() or vmat(key).stat().st_mtime_ns < store.path(key, "normal").stat().st_mtime_ns]
+    vhgt = lambda key: pack / "maps" / key[:2] / f"{key}.vhgt"   # noqa: E731
+    recipe = pack / "heights-recipe.txt"
+    old_heights = not recipe.is_file() or recipe.read_text(encoding="utf-8").strip() != XIRIS_HEIGHT_RECIPE
+    stale = lambda target, *sources: (  # noqa: E731
+        any(source is not None and source.is_file() for source in sources) and
+        (not target.is_file() or (old_heights and target.suffix == ".vhgt") or
+         any(source is not None and source.is_file() and target.stat().st_mtime_ns < source.stat().st_mtime_ns
+             for source in sources)))
     with tempfile.TemporaryDirectory(prefix="tf-xiris-") as scratch:
-        for start in range(0, len(todo), 100):   # (a hundred files a texconv run, inside the command line's limit)
-            batch = todo[start:start + 100]
-            subprocess.run([str(texconv), "-nologo", "-y", "-f", "BC5_UNORM", "-o", scratch] +
-                           [str(store.path(key, "normal")) for key in batch], check=True, capture_output=True,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            for key in batch:
-                dds = Path(scratch, f"{key}.dds").read_bytes()
-                height, width = struct.unpack_from("<II", dds, 12)
-                if dds[:4] != b"DDS " or dds[84:88] != b"BC5U":
-                    raise RuntimeError(f"texconv did not write a BC5 normal map for {key}.")
-                levels = 1
-                while levels < 16 and (width >> levels) >= 4 and (height >> levels) >= 4:
-                    levels += 1
-                chain = sum(_level_bytes(width >> level, height >> level) for level in range(levels))
-                normal = dds[128:128 + chain]
-                if len(normal) != chain:
-                    raise RuntimeError(f"texconv's normal map for {key} is shorter than its mip chain.")
-                flat = bytes([XIRIS_ROUGHNESS, XIRIS_ROUGHNESS] + [0] * 6 + [0] * 8) * (chain // 16)
-                target = vmat(key)
+        # What to encode, by kind: Texture Foundry's own PNGs as they are, a player's resized to one size.
+        todo: dict[str, dict[str, Path]] = {"normal": {}, "rm": {}, "height": {}}
+        for key in keys:
+            normal, height = store.resolved(key, "normal"), store.resolved(key, "height")
+            if key not in theirs:
+                if stale(vmat(key), normal):
+                    todo["normal"][key] = normal
+                if stale(vhgt(key), height):
+                    todo["height"][key] = _xiris_height_png(height, Path(scratch, "detail", height.name))
+                continue
+            rough, metal = (store.imported(key, channel) if (key, channel) in store.imports else None
+                            for channel in ("roughness", "metallic"))
+            remake_vmat = stale(vmat(key), normal, rough, metal) or not vmat(key).is_file()
+            remake_vhgt = height is not None and stale(vhgt(key), height)
+            if not (remake_vmat or remake_vhgt):
+                continue
+            from PIL import Image
+            given = [path for path in (normal, height, rough, metal) if path is not None]
+            if not given:
+                continue   # (only occlusion or emissive, which XIris has no place for yet)
+            sizes = []
+            for path in given:
+                with Image.open(path) as image:
+                    sizes.append(image.size)
+            size = _xiris_size(sizes)
+            own = Path(scratch, "theirs")
+            if remake_vmat:
+                flat = np.zeros((size[1], size[0], 3), np.uint8) + np.array([128, 128, 255], np.uint8)
+                _save_png(np.clip(_sized(normal, size, "RGB"), 0, 255).astype(np.uint8) if normal else flat,
+                          own / "normal" / f"{key}.png")
+                todo["normal"][key] = own / "normal" / f"{key}.png"
+                if rough or metal:
+                    rm = np.zeros((size[1], size[0], 3), np.float32)
+                    rm[..., 0] = _sized(rough, size, "L") if rough else XIRIS_ROUGHNESS
+                    rm[..., 1] = _sized(metal, size, "L") if metal else 0
+                    _save_png(np.clip(rm, 0, 255).astype(np.uint8), own / "rm" / f"{key}.png")
+                    todo["rm"][key] = own / "rm" / f"{key}.png"
+            if remake_vhgt:
+                detail = xiris_height(_sized(height, size) / 65535)
+                _save_png((detail * 65535 + 0.5).astype(np.uint16), own / "height" / f"{key}.png")
+                todo["height"][key] = own / "height" / f"{key}.png"
+        chains: dict[str, dict[str, tuple[int, int, int, bytes]]] = {}
+        for kind, texture_format, fourcc, block_bytes in (("normal", "BC5_UNORM", b"BC5U", 16),
+                                                          ("rm", "BC5_UNORM", b"BC5U", 16),
+                                                          ("height", "BC4_UNORM", b"BC4U", 8)):
+            out = Path(scratch, "dds", kind)   # (each kind's PNGs share their key's name, and so would their DDS)
+            out.mkdir(parents=True)
+            chains[kind] = {}
+            batch_keys = sorted(todo[kind])
+            for start in range(0, len(batch_keys), 100):   # (a hundred files a texconv run, inside the command line's limit)
+                batch = batch_keys[start:start + 100]
+                subprocess.run([str(texconv), "-nologo", "-y", "-f", texture_format, "-o", str(out)] +
+                               [str(todo[kind][key]) for key in batch], check=True, capture_output=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                for key in batch:
+                    chains[kind][key] = _mip_chain((out / f"{todo[kind][key].stem}.dds").read_bytes(), fourcc,
+                                                   block_bytes, key)
+        for kind, target_of, magic in (("normal", vmat, b"VMAT"), ("height", vhgt, b"VHGT")):
+            for key, (width, height, levels, chain) in chains[kind].items():
+                body = chain
+                if kind == "normal":
+                    body += (chains["rm"][key][3] if key in chains["rm"] else
+                             bytes([XIRIS_ROUGHNESS, XIRIS_ROUGHNESS] + [0] * 6 + [0] * 8) * (len(chain) // 16))
+                target = target_of(key)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 temporary = target.with_name(target.name + ".tmp")
-                temporary.write_bytes(b"VMAT" + struct.pack("<IIII", 1, width, height, levels) + normal + flat)
+                temporary.write_bytes(magic + struct.pack("<IIII", 1, width, height, levels) + body)
                 os.replace(temporary, target)
     present = [int(key, 16) for key in keys if vmat(key).is_file()]
     pack.mkdir(parents=True, exist_ok=True)
+    recipe.write_text(XIRIS_HEIGHT_RECIPE + "\n", encoding="utf-8")
+    (pack / "pack.ini").write_text(XIRIS_PACK_INI, encoding="utf-8")
     index = pack / "index.bin"
     temporary = index.with_name("index.bin.tmp")
     temporary.write_bytes(b"VMIX" + struct.pack("<I", len(present)) +
@@ -635,8 +1116,8 @@ def write_xiris_pack(root: Path, texconv: Path) -> int:
 
 
 def prune(sources: list[dict], root: Path, *, views_root: Path | None = None, texconv: Path | None = None) -> dict:
-    """Remove the maps no current source uses. Refuses while a source hasn't been read yet, since its textures
-    aren't known; a normal run first fixes that."""
+    """Remove the maps (Texture Foundry's, its copies of the player's, and colour pictures) no current source uses.
+    Refuses while a source hasn't been read yet, since its textures aren't known; a normal run first fixes that."""
     store = Store(root)
     identities = set()
     for source in sources:
@@ -647,12 +1128,19 @@ def prune(sources: list[dict], root: Path, *, views_root: Path | None = None, te
         if identity not in store.dats:
             raise RuntimeError("Some of your sources haven't been read yet. Let normal maps finish a run first.")
         identities.add(identity)
-    used = {key for identity in identities for _, _, key in store.dats[identity]["textures"]}
+    used = {key for identity in identities for _, _, key, *_ in store.dats[identity]["textures"]}
     removed = freed = 0
+    for path in [store.imported(key, channel) for key, channel in store.imports if key not in used] + \
+            [path for path in (root / "colors").glob("*.png") if path.stem not in used]:
+        if path.is_file():
+            freed += path.stat().st_size
+            path.unlink()
+    store.save_imports({slot: row for slot, row in store.imports.items() if slot[0] in used})
     for (key, map_type) in list(store.maps):
         if key in used:
             continue
-        for path in (store.path(key, map_type), root / "xiris" / "maps" / key[:2] / f"{key}.vmat"):
+        for path in (store.path(key, map_type), *(root / "xiris" / "maps" / key[:2] / f"{key}.{suffix}"
+                                                 for suffix in ("vmat", "vhgt"))):
             if path.is_file():
                 freed += path.stat().st_size
                 path.unlink()

@@ -657,6 +657,9 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
             viewsRoot = Path.GetFullPath(job.ViewRoot),
             xiris = job.Xiris,
             remakeOlder = job.RemakeOlder,
+            sets = job.Sets ?? [],
+            generate = job.Generate,
+            colors = job.Colors,
             sources = job.Sources.Select(source => new
             {
                 path = source.Path,

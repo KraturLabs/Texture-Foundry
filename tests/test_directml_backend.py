@@ -47,6 +47,8 @@ def _directml_cleaner(
     cleaner.session = session
     cleaner.input_name = "input"
     cleaner.output_name = "output"
+    cleaner.fixed_sessions = {}
+    cleaner.size_pixels_run = {}
     return cleaner
 
 
@@ -302,3 +304,97 @@ def test_a_texture_that_does_not_fit_first_takes_back_other_sessions_pools(monke
     monkeypatch.setattr(upscale.DirectMlPbrifyCleaner, "release_transient_memory", give_back)
     fits, _needed, available = runner.texture_memory_fit(256, 256, 16)
     assert fits and available == 6 * gib and holder.pooled_bytes == 0
+
+
+def test_between_batches_directml_keeps_its_sessions_while_other_cleaners_still_release(monkeypatch) -> None:
+    from ffxi_texture_lab.app_worker import _SharedCleanerFactory
+
+    reopened = []
+    monkeypatch.setattr(upscale.DirectMlPbrifyCleaner, "_open_session", lambda self: reopened.append(self) or "new")
+    pair = [_directml_cleaner("kept", minimum_input_size=16) for _ in range(2)]
+    for cleaner in pair:
+        cleaner.pooled_bytes = 1024**3
+
+    class _CudaLike:
+        released = 0
+
+        def release_transient_memory(self) -> None:
+            self.released += 1
+
+    cuda = _CudaLike()
+    for cleaner in (upscale.Blend50Cleaner(*pair), cuda):
+        factory = _SharedCleanerFactory(lambda _path, cleaner=cleaner: cleaner)
+        factory(None)
+        factory.release_transient_memory()
+    assert not reopened and all(cleaner.session == "kept" for cleaner in pair) and cuda.released == 1
+    pair[0].release_transient_memory()  # a texture that needs the memory, or out of memory, still reopens
+    assert reopened == [pair[0]] and pair[0].session == "new"
+
+
+def _card(monkeypatch, budget_gib: float, usage: dict) -> None:
+    from ffxi_texture_lab import gpu_adapters
+
+    monkeypatch.setattr(gpu_adapters, "list_adapters", lambda: [gpu_adapters.Adapter(
+        0, "Card", "AMD", 24 * 1024**3, 0, False, "0x0_0x0", local_budget_bytes=int(budget_gib * 1024**3),
+        local_usage_bytes=usage["local"])])
+
+
+def _sized_cleaner(monkeypatch, opened: list) -> DirectMlPbrifyCleaner:
+    cleaner = _directml_cleaner(_RepeatingDirectMlSession(), minimum_input_size=16)
+    cleaner.device_id = 0
+    cleaner.bytes_per_pixel = upscale.DIRECTML_BYTES_PER_PIXEL["DAT"]
+    monkeypatch.setattr(upscale.DirectMlPbrifyCleaner, "_open_session",
+                        lambda self, size=None: opened.append(size) or _RepeatingDirectMlSession())
+    return cleaner
+
+
+def test_a_texture_size_gets_its_own_session_once_it_has_earned_one(monkeypatch) -> None:
+    _card(monkeypatch, 24, {"local": 0})
+    opened: list = []
+    cleaner = _sized_cleaner(monkeypatch, opened)
+    any_size = cleaner.session
+    runs = -(-upscale.DIRECTML_FIXED_SIZE_AFTER_PIXELS // (160 * 160))  # 128x128 + 16 wrap padding a side
+    for _ in range(runs + 2):
+        cleaner.upscale_image(_pattern(128, 128), wrap_padding=16)
+    assert opened == [(160, 160)] and len(any_size.inputs) == runs - 1
+    assert len(cleaner.fixed_sessions[(160, 160)][0].inputs) == 3
+    assert cleaner.pooled_bytes == cleaner._needed_bytes(160 * 160)  # fixed passes don't grow the any-size pool
+    assert cleaner.texture_memory_fit(128, 128, 16)[0]
+    cleaner.release_transient_memory()
+    assert not cleaner.fixed_sessions and cleaner.size_pixels_run[(160, 160)] == 0
+
+
+def test_no_fixed_session_without_spare_memory_and_none_closed_for_a_size_that_cannot_fit(monkeypatch) -> None:
+    usage = {"local": 0}
+    _card(monkeypatch, 8, usage)  # a quarter stays free: 6 GiB for this process
+    opened: list = []
+    cleaner = _sized_cleaner(monkeypatch, opened)
+    for _ in range(16):
+        cleaner.upscale_image(_pattern(128, 128), wrap_padding=16)  # 160x160: about 2.7 GiB fixed
+    assert opened == [(160, 160)]
+    usage["local"] = 3 * 1024**3
+    for _ in range(6):
+        cleaner.upscale_image(_pattern(256, 256), wrap_padding=16)  # 288x288: about 7 GiB, never fits
+    assert opened == [(160, 160)] and (160, 160) in cleaner.fixed_sessions
+
+
+def test_a_texture_that_needs_room_closes_fixed_sessions_before_other_models_pools(monkeypatch) -> None:
+    gib = 1024**3
+    usage = {"local": 6 * gib}  # 2 GiB free; the other model's fixed session holds 3
+    _card(monkeypatch, 8, usage)
+    opened: list = []
+    runner, other = (_sized_cleaner(monkeypatch, opened) for _ in range(2))
+    other.pooled_bytes = 2 * gib
+    other.fixed_sessions[(96, 96)] = (_RepeatingDirectMlSession(), 3 * gib)
+    monkeypatch.setattr(upscale, "_DIRECTML_SESSIONS", {runner, other})
+    reopened = []
+
+    def close(self, keep=None):
+        usage["local"] -= sum(bytes_ for _s, bytes_ in self.fixed_sessions.values())
+        self.fixed_sessions.clear()
+        return True
+
+    monkeypatch.setattr(upscale.DirectMlPbrifyCleaner, "drop_fixed_sessions", close)
+    monkeypatch.setattr(upscale.DirectMlPbrifyCleaner, "release_transient_memory", lambda self: reopened.append(self))
+    fits, _needed, _available = runner.texture_memory_fit(256, 256, 16)  # about 4.3 GiB
+    assert fits and not other.fixed_sessions and not reopened and other.pooled_bytes == 2 * gib
