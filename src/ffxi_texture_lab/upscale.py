@@ -56,13 +56,9 @@ CUDA_ALLOCATOR_CAP_ENV = "FFXI_TEXTURE_FOUNDRY_CUDA_ALLOCATOR_CAP"
 # DAT 33-47 KiB, ESRGAN 13-27 KiB, several times CUDA's figures. Plus a fixed allowance for weights and runtime.
 DIRECTML_BYTES_PER_PIXEL = {"DAT": 48 * 1024, "ESRGAN": 28 * 1024}
 DIRECTML_FIXED_BYTES = 512 * 1024**2
-# A session fixed to one texture size runs 2-5x faster than the any-size session (byte-identical; RTX 5090 through
-# DirectML, 96x96 to 288x544 padded, 2026-12-12), but takes about 3 s to open for a DAT model and holds up to 1.6x
-# the figure above. So a size gets one once its textures have run DIRECTML_FIXED_SIZE_AFTER_PIXELS through the
-# any-size session (ski rental: about what opening costs, so never much worse than the best choice), only in memory
-# that is free beyond a quarter of the budget, and gives it back first when a texture needs room.
-DIRECTML_FIXED_SIZE_AFTER_PIXELS = 400_000
-DIRECTML_FIXED_SIZE_MEMORY_FACTOR = 1.6
+# Never close a DirectML session in place while others stay open: with onnxruntime-directml 1.24.4 the next run of
+# any open session then crashes (0xC0000005, GitHub #5; 1.1.1-1.1.3 closed fixed-size sessions that way). Replacing
+# one (open the new, then drop the old) is safe.
 
 # Developer switch: "1" runs every CUDA model at full precision, to measure how far production's
 # reduced precision moves the output (scripts/compare-gpu-parity.py limits). Its cache stays separate.
@@ -667,22 +663,17 @@ class DirectMlPbrifyCleaner(ArrayInferenceCleaner):
         self.minimum_input_size = minimum_input_size
         # Memory one pass needs per padded input pixel (DIRECTML_BYTES_PER_PIXEL); None: no pre-check.
         self.bytes_per_pixel = bytes_per_pixel
-        self.fixed_sessions: dict[tuple[int, int], tuple[object, int]] = {}  # (height, width) -> (session, bytes)
-        self.size_pixels_run: dict[tuple[int, int], int] = {}
         self.session = self._open_session()
         self.input_name = self.session.get_inputs()[0].name
         self.output_name = self.session.get_outputs()[0].name
         _DIRECTML_SESSIONS.add(self)
 
-    def _open_session(self, size: tuple[int, int] | None = None) -> object:
+    def _open_session(self) -> object:
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.enable_mem_pattern = False
         options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        if size is not None:  # the names onnx_export gives the graph's free dimensions
-            for name, value in (("batch", 1), ("height", size[0]), ("width", size[1])):
-                options.add_free_dimension_override_by_name(name, value)
         session = ort.InferenceSession(
             self.model_path,
             sess_options=options,
@@ -696,19 +687,10 @@ class DirectMlPbrifyCleaner(ArrayInferenceCleaner):
 
     def release_transient_memory(self) -> None:
         """Give back the memory DirectML kept from earlier passes (a texture that needs it, or out of memory)."""
-        self.drop_fixed_sessions()
         if self.pooled_bytes:
             # DirectML keeps what a pass allocated for the next one; a new session gives it back.
             self.session = self._open_session()
             self.pooled_bytes = 0
-
-    def drop_fixed_sessions(self, keep: tuple[int, int] | None = None) -> bool:
-        """Close the fixed-size sessions (but keep's); their sizes start counting again. True if any closed."""
-        dropped = [size for size in self.fixed_sessions if size != keep]
-        for size in dropped:
-            del self.fixed_sessions[size]
-            self.size_pixels_run[size] = 0
-        return bool(dropped)
 
     def release_between_batches(self) -> None:
         """Keep the pool: reopening costs seconds with the card idle (about 7 s for a DAT model on an RTX 5090),
@@ -729,69 +711,28 @@ class DirectMlPbrifyCleaner(ArrayInferenceCleaner):
             return None
         padding = min(wrap_padding, width // 4, height // 4)
         minimum = self.minimum_input_size or 1
-        size = (max(height + 2 * padding, minimum), max(width + 2 * padding, minimum))
-        needed = self._needed_bytes(size[0] * size[1])
-        available = self._available_bytes(size)
-        if available is not None and needed > available:
-            # Fixed-size sessions go first (they only speed things up), then the other models' pools.
-            dropped = [cleaner.drop_fixed_sessions(size if cleaner is self else None) for cleaner in list(_DIRECTML_SESSIONS)]
-            if any(dropped):
-                available = self._available_bytes(size)
+        needed = self._needed_bytes(max(width + 2 * padding, minimum) * max(height + 2 * padding, minimum))
+        available = self._available_bytes()
         if available is not None and needed > available:
             others = [session for session in list(_DIRECTML_SESSIONS) if session is not self and session.pooled_bytes]
             for session in others:
                 session.release_transient_memory()
             if others:
-                available = self._available_bytes(size)
+                available = self._available_bytes()
         return None if available is None else (needed <= available, needed, available)
 
-    def _memory(self) -> tuple[int, int] | None:
-        """(budget, usage): what Windows lets this process use on the card now, and what it uses."""
+    def _available_bytes(self) -> int | None:
+        """What this process may use on the card, less what it uses now, plus this session's own reusable pool."""
         from .gpu_adapters import list_adapters
 
         adapter = next((item for item in list_adapters() if item.index == self.device_id), None)
         if adapter is None or adapter.local_budget_bytes is None:
             return None
-        return adapter.local_budget_bytes, int(adapter.local_usage_bytes or 0)
-
-    def _available_bytes(self, size: tuple[int, int] | None = None) -> int | None:
-        """What this process may use on the card, less what it uses now, plus what the session that will run this
-        size already holds and can reuse."""
-        memory = self._memory()
-        if memory is None:
-            return None
-        fixed = self.fixed_sessions.get(size) if size is not None else None
-        return memory[0] - memory[1] + (fixed[1] if fixed else self.pooled_bytes)
-
-    def _session_for(self, size: tuple[int, int]) -> object:
-        """The fixed-size session for this size, opening one when it has earned it, or the any-size session."""
-        if self.bytes_per_pixel is None:  # no memory figure, no fixed sessions
-            return self.session
-        if size in self.fixed_sessions:
-            self.fixed_sessions[size] = self.fixed_sessions.pop(size)  # most recently used last
-            return self.fixed_sessions[size][0]
-        self.size_pixels_run[size] = self.size_pixels_run.get(size, 0) + size[0] * size[1]
-        if self.size_pixels_run[size] < DIRECTML_FIXED_SIZE_AFTER_PIXELS:
-            return self.session
-        needed = int(self._needed_bytes(size[0] * size[1]) * DIRECTML_FIXED_SIZE_MEMORY_FACTOR)
-        memory = self._memory()
-        held = sum(bytes_ for _session, bytes_ in self.fixed_sessions.values())
-        if memory is None or needed > memory[0] * 3 // 4 - memory[1] + held:
-            return self.session  # would not fit even after closing this model's other fixed sessions
-        while self.fixed_sessions and needed > memory[0] * 3 // 4 - memory[1]:
-            oldest = next(iter(self.fixed_sessions))  # least recently used
-            del self.fixed_sessions[oldest]
-            self.size_pixels_run[oldest] = 0
-            memory = self._memory() or memory
-        self.fixed_sessions[size] = (self._open_session(size), needed)
-        return self.fixed_sessions[size][0]
+        return adapter.local_budget_bytes - int(adapter.local_usage_bytes or 0) + self.pooled_bytes
 
     def _infer(self, batch: np.ndarray) -> np.ndarray:
-        size = (batch.shape[2], batch.shape[3])
-        session = self._session_for(size)
-        result = session.run([self.output_name], {self.input_name: batch})[0]
-        if session is self.session:
-            self.pooled_bytes = max(self.pooled_bytes, self._needed_bytes(size[0] * size[1]))
+        result = self.session.run([self.output_name], {self.input_name: batch})[0]
+        self.pooled_bytes = max(self.pooled_bytes, self._needed_bytes(batch.shape[2] * batch.shape[3]))
         return result
 
 

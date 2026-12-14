@@ -55,7 +55,7 @@ try {
         & $base -I -m venv $runtime.Root
         Assert-Exit 'Private runtime creation'
         $python = $runtime.Python
-        & $python -m pip install --no-index --find-links (Join-Path $releaseRoot 'runtime\wheels') --requirement (Join-Path $releaseRoot 'requirements.txt') 'ffxi-texture-lab==1.1.3'
+        & $python -m pip install --no-index --find-links (Join-Path $releaseRoot 'runtime\wheels') --requirement (Join-Path $releaseRoot 'requirements.txt') 'ffxi-texture-lab==1.1.4'
         Assert-Exit 'Application runtime installation'
         if ($Flavor -eq 'cuda') {
             # The pinned CUDA stack comes from PyTorch's own index and needs Internet access.
