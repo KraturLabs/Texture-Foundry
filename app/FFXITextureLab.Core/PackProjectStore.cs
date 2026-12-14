@@ -20,10 +20,10 @@ public sealed class PackProjectStore
     private readonly HashSet<string> _invalidPrimaryManifests = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _deferredProjectWrites = new(StringComparer.Ordinal);
 
-    public PackProjectStore(string projectRoot)
+    public PackProjectStore(string projectRoot, string? projectsRoot = null)
     {
         ProjectRoot = Path.GetFullPath(projectRoot);
-        ProjectsRoot = Path.Combine(ProjectRoot, "work", "app-projects");
+        ProjectsRoot = projectsRoot is null ? Path.Combine(ProjectRoot, "work", "app-projects") : Path.GetFullPath(projectsRoot);
         LegacyJobsRoot = Path.Combine(ProjectRoot, "work", "app-jobs");
         Directory.CreateDirectory(ProjectsRoot);
         MigrateLegacyJobsIfNeeded();

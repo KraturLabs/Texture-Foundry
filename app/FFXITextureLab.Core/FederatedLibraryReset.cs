@@ -106,6 +106,7 @@ public sealed partial class FederatedLibrary
             Path.Combine(Root, "r"),
             Path.Combine(Root, "runtime"),
             Path.Combine(Root, "appearance-preview-runtime"),
+            Path.Combine(Root, "pv"),
             Path.Combine(normalizedProjectRoot, "work", "cache", "cleaner-v1"),
         };
         var legacyPointer = Path.Combine(ViewRoot, "current.json");

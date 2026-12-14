@@ -42,6 +42,23 @@ public sealed class AppearancePreviewWorkspaceTests : IDisposable
         Assert.False(Directory.Exists(project.WorkspacePath));
     }
 
+    [Fact]
+    public void WorkspaceLeavesRoomForDeepestPreviewFileUnderMaxPath()
+    {
+        // GitHub #4: a 100-character release root gives a 113-character library (+ "\work\storage"); the worker's
+        // deepest preview file is 95 characters below the workspace (model-comparison\default\review\rgb-preview\
+        // alpha-protected-color-pop-4x-single\0000_sample.png). Windows without long paths allows 259.
+        var gameRoot = Path.Combine(_root, "game");
+        Directory.CreateDirectory(gameRoot);
+        var libraryRoot = _root.PadRight(113 - "\\library".Length, 'x') + "\\library";
+        Assert.Equal(113, libraryRoot.Length);
+
+        using var workspace = AppearancePreviewWorkspace.Create(libraryRoot, gameRoot);
+
+        Assert.True(workspace.Project.WorkspacePath.Length + 1 + 95 <= 259,
+            $"{workspace.Project.WorkspacePath.Length}: {workspace.Project.WorkspacePath}");
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

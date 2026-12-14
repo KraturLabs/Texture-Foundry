@@ -30,9 +30,11 @@ public sealed class AppearancePreviewWorkspace : IDisposable, IAsyncDisposable
         var root = PreviewRoot(libraryRoot);
         Directory.CreateDirectory(root);
         using var coordination = AcquireCoordinationLock(root);
-        var store = new PackProjectStore(root);
+        // GitHub #4: projects sit right under a short root; the old deep layout passed 260 characters.
+        var store = new PackProjectStore(root, root);
         SweepStaleCore(store.ProjectsRoot);
-        var project = store.Create("Appearance Preview", gameRoot);
+        SweepStaleCore(LegacyProjectsRoot(libraryRoot));
+        var project = store.Create("Preview", gameRoot);
         try
         {
             var workspaceLock = new FileStream(
@@ -54,11 +56,10 @@ public sealed class AppearancePreviewWorkspace : IDisposable, IAsyncDisposable
         var root = PreviewRoot(libraryRoot);
         if (!Directory.Exists(root))
         {
-            return 0;
+            return SweepStaleCore(LegacyProjectsRoot(libraryRoot));
         }
         using var coordination = AcquireCoordinationLock(root);
-        var store = new PackProjectStore(root);
-        return SweepStaleCore(store.ProjectsRoot);
+        return SweepStaleCore(root) + SweepStaleCore(LegacyProjectsRoot(libraryRoot));
     }
 
     public void Dispose()
@@ -153,8 +154,11 @@ public sealed class AppearancePreviewWorkspace : IDisposable, IAsyncDisposable
     private static string PreviewRoot(string libraryRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(libraryRoot);
-        return Path.GetFullPath(Path.Combine(libraryRoot, "appearance-preview-runtime"));
+        return Path.GetFullPath(Path.Combine(libraryRoot, "pv"));
     }
+
+    private static string LegacyProjectsRoot(string libraryRoot) =>
+        Path.GetFullPath(Path.Combine(libraryRoot, "appearance-preview-runtime", "work", "app-projects"));
 
     private static void EnsurePlainTree(string root)
     {
