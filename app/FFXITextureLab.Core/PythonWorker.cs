@@ -985,11 +985,26 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                workerError ?? (string.IsNullOrWhiteSpace(standardError)
-                    ? $"Worker failed with exit code {process.ExitCode}."
-                    : standardError.Trim().Split('\n').Last().Trim()));
+                workerError ?? WorkerFailureMessage(process.ExitCode, standardError, "Worker"));
         }
 
+    }
+
+    /// <summary>
+    /// A native crash (an NTSTATUS exit such as 0xC0000005) is named as such; otherwise the last
+    /// readable stderr line. onnxruntime writes UTF-16 with colour codes, which read as UTF-8 start
+    /// with ESC and NUL and showed as a blank message (GitHub #5).
+    /// </summary>
+    internal static string WorkerFailureMessage(int exitCode, string? standardError, string worker)
+    {
+        var code = unchecked((uint)exitCode);
+        if (code is >= 0xC0000000 and <= 0xCFFFFFFF)
+            return $"The processing worker crashed (Windows error 0x{code:X8}). This usually comes from the " +
+                "graphics driver. Enhance again to continue; if it keeps happening, update the graphics driver.";
+        var lastLine = System.Text.RegularExpressions.Regex.Replace(
+                (standardError ?? "").Replace("\0", ""), "\x1b\\[[0-9;]*m", "")
+            .Split('\n').Select(line => line.Trim()).LastOrDefault(line => line.Length > 0);
+        return lastLine ?? $"{worker} failed with exit code {exitCode}.";
     }
 
     private sealed class PersistentProcessSession : IAsyncDisposable
@@ -1071,9 +1086,7 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
                         await _standardErrorDrain;
                     }
                     throw new InvalidOperationException(
-                        workerError ?? (string.IsNullOrWhiteSpace(_lastStandardError)
-                            ? $"Persistent worker failed with exit code {process.ExitCode}."
-                            : _lastStandardError));
+                        workerError ?? WorkerFailureMessage(process.ExitCode, _lastStandardError, "Persistent worker"));
                 }
                 catch
                 {
@@ -1142,9 +1155,9 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
         {
             while (await process.StandardError.ReadLineAsync() is { } line)
             {
-                if (!string.IsNullOrWhiteSpace(line))
+                if (!string.IsNullOrWhiteSpace(line.Replace("\0", "")))
                 {
-                    _lastStandardError = line.Trim();
+                    _lastStandardError = line;
                 }
             }
         }

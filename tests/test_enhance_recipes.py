@@ -372,3 +372,28 @@ def test_preview_and_build_carry_the_recipe_identity(tmp_path, monkeypatch):
                                           hdcube3_model_path=paths["hdcube3"], texturedat2_model_path=paths["texturedat2"],
                                           cache_root=tmp_path / "cache", limit=2, cleaner_factory=lambda _p: _PathCleaner(paths["pbrify"]))
     assert default_preview["model_recipe_id"] == DEFAULT_ID
+
+
+def test_compare_models_uses_directml_cleaners_on_directml_installs(monkeypatch, tmp_path):
+    """GitHub #5: Compare Models built CUDA cleaners on DirectML installs."""
+    from types import SimpleNamespace
+
+    from ffxi_texture_lab import app_worker, model_recipes, upscale
+
+    seen = {}
+    monkeypatch.setattr(app_worker, "read_settings", lambda root, backend: ("directml", 0))
+    monkeypatch.setattr(upscale, "resolve_pbrify_backend", lambda *a, **kw: SimpleNamespace(
+        name="directml", device_id=0, cache_identity="dml", execution_model_path=tmp_path / "p.onnx"))
+    monkeypatch.setattr(model_recipes, "resolve_recipe", lambda *a, **kw: pytest.fail("CUDA recipe path used"))
+
+    def fake_treatment(recipe, backend, **kw):
+        seen["backend"] = backend.name
+        return model_recipes.ResolvedTreatment(lambda _p: None, "identity", "label")
+
+    monkeypatch.setattr(model_recipes, "resolve_enhance_treatment", fake_treatment)
+    model = tmp_path / "pbrify.safetensors"
+    model.write_bytes(b"x")
+    with pytest.raises(ValueError, match="sample count"):
+        app_worker.preview_appearances([], tmp_path / "out", model_path=model, exact_samples=True,
+                                       limit=1, model_recipe='{"primary": "builtin:pbrify-v4"}')
+    assert seen["backend"] == "directml"

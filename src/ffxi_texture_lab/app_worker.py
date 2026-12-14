@@ -2844,11 +2844,34 @@ def preview_appearances(
     if model_recipe is not None:
         if custom_model_id is not None or cleaner_factory is not None or blend_cleaner_factory is not None or not exact_samples:
             raise ValueError("Recipe comparison requires exact samples and no competing model selection.")
-        from .model_recipes import ModelRecipe, resolve_recipe
-        model_path, custom_backend_identity, cleaner_factory = resolve_recipe(
-            ModelRecipe.from_json(model_recipe), project_root, custom_model_root,
-            device_id=int(os.environ.get("FFXI_TEXTURE_FOUNDRY_CUDA_DEVICE_ID", "0")),
+        from .model_recipes import (
+            BUILT_IN_SHORT_NAMES, BUILT_INS, ModelRecipe, resolve_enhance_treatment, resolve_recipe,
         )
+        if read_settings(project_root, gpu_backend)[0] == "directml":
+            # GitHub #5: Compare Models built CUDA cleaners on DirectML installs; use Enhance's resolver.
+            from .upscale import resolve_pbrify_backend
+            dml_backend = resolve_pbrify_backend(
+                model_path, backend=gpu_backend,
+                directml_model_path=directml_model_path, directml_device_id=directml_device_id,
+            )
+            directml_hd, directml_td = _directml_blend_model_paths(project_root)
+            treatment = resolve_enhance_treatment(
+                ModelRecipe.from_json(model_recipe), dml_backend, project_root=project_root,
+                source_paths={BUILT_IN_SHORT_NAMES[row[0]]: project_root / row[3] for row in BUILT_INS},
+                directml_paths={
+                    "pbrify": dml_backend.execution_model_path,
+                    "hdcube3": hdcube3_directml_model_path or directml_hd,
+                    "texturedat2": texturedat2_directml_model_path or directml_td,
+                },
+                custom_model_root=custom_model_root,
+            )
+            cleaner_factory = treatment.factory
+            custom_backend_identity = f"model-recipe-v1-{dml_backend.cache_identity}-{treatment.model_identity}"
+        else:
+            model_path, custom_backend_identity, cleaner_factory = resolve_recipe(
+                ModelRecipe.from_json(model_recipe), project_root, custom_model_root,
+                device_id=int(os.environ.get("FFXI_TEXTURE_FOUNDRY_CUDA_DEVICE_ID", "0")),
+            )
         hdcube3_model_path = texturedat2_model_path = model_path
         blend_cleaner_factory = cleaner_factory
     if custom_model_id is not None:
