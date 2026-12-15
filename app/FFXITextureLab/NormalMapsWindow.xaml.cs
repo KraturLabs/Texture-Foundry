@@ -47,6 +47,8 @@ public partial class NormalMapsWindow : Window
             {
                 XirisLinkState.Ours => ("Connected.", "Disconnect"),
                 XirisLinkState.ThroughOther => ($"Connected through {install.Leads}.", null),
+                XirisLinkState.WrongFolder => (
+                    "Linked to the wrong Texture Foundry folder, so XIris finds no maps. Connect fixes the link.", "Connect"),
                 XirisLinkState.Theirs => ($"Not connected. It uses its own material folder ({install.Leads}).", "Connect"),
                 _ => ("Not connected.", "Connect"),
             };
@@ -219,7 +221,7 @@ public partial class NormalMapsWindow : Window
                 Library.XirisDeclined = Library.XirisDeclined
                     .Where(item => !item.Equals(install.Folder, StringComparison.OrdinalIgnoreCase)).ToArray();
                 ActionText.Text = Library.NormalMapsEnabled
-                    ? "XIris is connected. It picks up the maps the next time the game starts."
+                    ? "XIris is connected. When the Enhance page says the normal maps are done, start the game to see them."
                     : "XIris is connected. Turn on Make normal maps on the Enhance page to generate maps for it.";
                 _ = RestartNormalMapsAsync();
             }

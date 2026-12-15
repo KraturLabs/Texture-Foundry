@@ -1045,7 +1045,6 @@ public partial class LibraryWindow : Window
 
         if (selection.SelectedPathCount == 0 && !usingStoredQueue)
         {
-            EnhanceGpuSection.Visibility = Visibility.Collapsed;
             EnhanceIdlePanel.Visibility = Visibility.Visible;
             EnhanceActionNoteText.Text = "Nothing will begin until you choose content and start enhancement.";
             RunEnhancementButton.Content = "Go to Select";

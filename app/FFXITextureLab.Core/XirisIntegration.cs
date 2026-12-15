@@ -3,13 +3,14 @@ using System.Diagnostics;
 namespace FFXITextureLab.Core;
 
 /// <summary>Where an XIris install's material pack stands: nothing there; Texture Foundry's link; a link that leads to
-/// Texture Foundry's pack through another install's link (Ascension through retail); or someone else's folder
-/// or link.</summary>
+/// Texture Foundry's pack through another install's link (Ascension through retail); a link to another of Texture
+/// Foundry's folders, such as its enhanced textures, where XIris finds no maps; or someone else's folder or link.</summary>
 public enum XirisLinkState
 {
     NotSetUp,
     Ours,
     ThroughOther,
+    WrongFolder,
     Theirs,
 }
 
@@ -105,6 +106,7 @@ public static class XirisIntegration
         }
         var state = Same(immediate, ours) ? XirisLinkState.Ours
             : Same(final, ours) ? XirisLinkState.ThroughOther
+            : InOurFolders(immediate, ours) || InOurFolders(final, ours) ? XirisLinkState.WrongFolder
             : XirisLinkState.Theirs;
         return new XirisInstall(folder, pack, state, state == XirisLinkState.Ours ? null : immediate ?? final, gameRoot);
     }
@@ -123,10 +125,16 @@ public static class XirisIntegration
                 return;
             case XirisLinkState.Theirs when !replaceTheirs:
                 throw new InvalidOperationException($"{current.PackPath} is already in use; it was left as it is.");
+            case XirisLinkState.WrongFolder:
+                EnsureWritable(current);
+                Directory.Delete(current.PackPath, recursive: false);   // (only the link: nothing of theirs to keep)
+                break;
             case XirisLinkState.Theirs:
+                EnsureWritable(current);
                 Directory.Move(current.PackPath, FreeBackupPath(current.PackPath));
                 break;
         }
+        EnsureWritable(current);
         new ManagedJunctionService().Create(current.PackPath, ourPack);
     }
 
@@ -136,6 +144,7 @@ public static class XirisIntegration
         EnsureNotRunning(install);
         var current = Inspect(install.Folder, ourPack, install.GameRoot);
         if (current.State != XirisLinkState.Ours) return;
+        EnsureWritable(current);
         var junctions = new ManagedJunctionService();
         junctions.RemoveLeaf(current.PackPath, ourPack);
         // The most recent rename is the last one in the materials-before-texture-foundry(-2, -3...) series.
@@ -158,6 +167,24 @@ public static class XirisIntegration
         FederatedAttachmentService.EnsureGameNotRunning(install.GameRoot ?? install.Folder, parent);
     }
 
+    /// <summary>Fails before anything changes, saying what to do, where Windows protects the folder (Program Files).</summary>
+    private static void EnsureWritable(XirisInstall install)
+    {
+        var folder = Path.GetDirectoryName(install.PackPath)!;
+        try
+        {
+            var probe = Path.Combine(folder, $".texture-foundry-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(probe);
+            Directory.Delete(probe);
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            throw new InvalidOperationException(
+                $"Windows doesn't let Texture Foundry change {folder}. Close Texture Foundry, right-click its shortcut, " +
+                "choose Run as administrator, and try again in Normal Maps settings. You only need to do this once.", error);
+        }
+    }
+
     private static string FreeBackupPath(string pack)
     {
         var folder = Path.GetDirectoryName(pack)!;
@@ -168,6 +195,14 @@ public static class XirisIntegration
             candidate = Path.Combine(folder, $"{BackupName}-{suffix}");
         }
         return candidate;
+    }
+
+    /// <summary>Inside the Library (the pack is its normal-maps/xiris) or the normal-map folders beside it.</summary>
+    private static bool InOurFolders(string? path, string ours)
+    {
+        if (path is null || Path.GetDirectoryName(Path.GetDirectoryName(ours)) is not { } library) return false;
+        return FederatedLibrary.IsPathInside(path, library) || FederatedLibrary.IsPathInside(path,
+            Path.Combine(Path.GetDirectoryName(library) ?? library, FederatedLibrary.NormalMapViewFolderName));
     }
 
     private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));

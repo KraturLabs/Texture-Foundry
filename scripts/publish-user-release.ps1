@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.1.4',
+    [string]$Version = '1.1.5',
     [string]$OutputRoot = 'work\releases'
 )
 

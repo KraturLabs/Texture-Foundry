@@ -18,6 +18,8 @@ public partial class LibraryWindow
     private bool _loadingNormalMaps;
     private Task? _gpuCapacityCheck;
     private GpuCapacity? _gpuCapacity;
+    private Task? _xirisHintCheck;
+    private string? _xirisHint;
 
     private void RefreshNormalMapsOption()
     {
@@ -25,6 +27,45 @@ public partial class LibraryWindow
         NormalMapsCheckBox.IsChecked = _library.NormalMapsEnabled;
         _loadingNormalMaps = false;
         RefreshGpuCapacityNotice();
+        _xirisHintCheck ??= RefreshXirisHintAsync();   // (once a session, and again when the settings close)
+    }
+
+    /// <summary>While no run has anything to say, the status line says when XIris isn't reading these maps. Quiet for
+    /// installs the person said "Not now" to, unless their link is one that can't work.</summary>
+    private async Task RefreshXirisHintAsync()
+    {
+        try
+        {
+            var libraryRoot = _library.Root;
+            var hint = await Task.Run(() =>
+            {
+                using var library = OpenLibrary(libraryRoot);
+                var installs = library.XirisInstalls();
+                if (installs.Any(install => install.State == XirisLinkState.WrongFolder))
+                {
+                    return "XIris is linked to the wrong folder. Open Settings… to fix it.";
+                }
+                var declined = library.XirisDeclined;
+                return library.NormalMapsEnabled && installs.Any(install =>
+                        install.State is XirisLinkState.NotSetUp or XirisLinkState.Theirs &&
+                        !declined.Contains(install.Folder, StringComparer.OrdinalIgnoreCase))
+                    ? "XIris isn’t connected to these maps. Open Settings… to connect it."
+                    : null;
+            }, _lifetime.Token);
+            var free = NormalMapsStatusText.Visibility != Visibility.Visible || NormalMapsStatusText.Text == _xirisHint;
+            if (_isClosing || _normalMapCancellation is not null || !free) return;
+            _xirisHint = hint;
+            if (hint is null) NormalMapsStatusText.Visibility = Visibility.Hidden;
+            else ShowNormalMapStatus(hint);
+        }
+        catch (Exception error) when (!_isClosing)
+        {
+            RecordDiagnostic("xiris", error.ToString());
+        }
+        catch (OperationCanceledException)
+        {
+            // The window is closing.
+        }
     }
 
     /// <summary>Tells people what their graphics card's memory means: how many textures stay original, and how many
@@ -153,7 +194,9 @@ public partial class LibraryWindow
         try
         {
             var job = await NormalMapJobAsync(cancellation.Token, remakeOlder: remakeOlder);
-            if (!job.Generate && !job.Colors && job.Sets is not { Count: > 0 } &&
+            var packMissing = job.Xiris && File.Exists(Path.Combine(job.StoreRoot, "maps.jsonl")) &&
+                !File.Exists(Path.Combine(_library.NormalMapXirisPack, "index.bin"));
+            if (!job.Generate && !job.Colors && !packMissing && job.Sets is not { Count: > 0 } &&
                 !Directory.Exists(Path.Combine(job.StoreRoot, "colors")))
             {
                 return;   // (Make normal maps off and nothing of the player's to take in or clear: no run)
@@ -258,7 +301,7 @@ public partial class LibraryWindow
         foreach (var listed in ordered.Where(install => !declined.Contains(install.Folder)))
         {
             var install = XirisIntegration.Inspect(listed.Folder, pack, listed.GameRoot);
-            if (install.State is not (XirisLinkState.NotSetUp or XirisLinkState.Theirs)) continue;
+            if (install.State is not (XirisLinkState.NotSetUp or XirisLinkState.WrongFolder or XirisLinkState.Theirs)) continue;
             if (!FoundryMessageWindow.Confirm(
                     this,
                     "Connect XIris?",
@@ -333,5 +376,6 @@ public partial class LibraryWindow
     private void NormalMapSettingsButton_Click(object sender, RoutedEventArgs e)
     {
         new NormalMapsWindow(this).ShowDialog();
+        _xirisHintCheck = RefreshXirisHintAsync();
     }
 }

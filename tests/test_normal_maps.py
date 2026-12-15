@@ -223,6 +223,18 @@ def test_xiris_pack_matches_its_format(tmp_path: Path) -> None:
     write_xiris_pack(root, TEXCONV)
     assert height.read_bytes() == vhgt
 
+    # XIris connected after the maps were made: they're packed before the run starts on new textures.
+    (root / "xiris" / "index.bin").unlink()
+    new = _dat(tmp_path / "2.DAT", _a1_block("model   floor", 8, 8, TWO_COLOUR_8X8[::-1]))
+    packed_at_first: list[bool] = []
+
+    def depth(image):
+        packed_at_first.append((root / "xiris" / "index.bin").is_file())
+        return _luma_depth(calls)(image)
+
+    make_normal_maps([source, new], root, texconv=TEXCONV, depth=depth)
+    assert packed_at_first == [True]
+
 
 def test_xiris_height_drops_broad_slopes_and_keeps_detail() -> None:
     y, x = np.mgrid[0:256, 0:256] / 256

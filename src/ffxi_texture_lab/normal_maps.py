@@ -567,6 +567,10 @@ def make_normal_maps(
     import cv2
 
     store = Store(root)
+    if texconv is not None and (store.maps or store.imports) and not (root / "xiris" / "index.bin").is_file():
+        # A newly connected XIris gets the maps already made now, not after a run that can take hours.
+        event("Normal maps: preparing the maps you have for XIris…", phase="normal-maps")
+        write_xiris_pack(root, texconv)
     counts = {"made": 0, "none": 0, "too_large": 0, "failed": 0, "existing_dats": 0, "dats": len(sources)}
     started = time.perf_counter()
     seen: set[str] = set()

@@ -291,7 +291,7 @@ public sealed partial class FederatedLibrary
         Directory.GetParent(Root)?.FullName ?? Root,
         "Texture Foundry Packs"));
 
-    private static bool IsPathInside(string path, string root)
+    internal static bool IsPathInside(string path, string root)
     {
         var relative = Path.GetRelativePath(Path.GetFullPath(root), Path.GetFullPath(path));
         return !Path.IsPathRooted(relative) &&
