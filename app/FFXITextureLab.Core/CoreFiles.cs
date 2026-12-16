@@ -66,10 +66,12 @@ public static class AtomicJsonFile
         var temporary = $"{fullPath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(
-                temporary,
-                JsonSerializer.Serialize(value, options) + Environment.NewLine,
-                new UTF8Encoding(false));
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value, options) + Environment.NewLine));
+                // Without this a power cut can keep the rename but lose the bytes, leaving a file of zeros.
+                stream.Flush(flushToDisk: true);
+            }
             File.Move(temporary, fullPath, true);
         }
         finally

@@ -650,25 +650,7 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(jobPath)!);
-        var payload = new
-        {
-            outputRoot = Path.GetFullPath(job.StoreRoot),
-            viewsRoot = Path.GetFullPath(job.ViewRoot),
-            xiris = job.Xiris,
-            remakeOlder = job.RemakeOlder,
-            sets = job.Sets ?? [],
-            generate = job.Generate,
-            colors = job.Colors,
-            sources = job.Sources.Select(source => new
-            {
-                path = source.Path,
-                relativePath = source.RelativePath,
-                sha256 = source.Sha256,
-                view = source.View,
-            }),
-        };
-        await File.WriteAllTextAsync(jobPath, JsonSerializer.Serialize(payload), cancellationToken);
+        await WriteNormalMapJobAsync(job, jobPath, cancellationToken);
         try
         {
             var arguments = new List<string> { "-m", "ffxi_texture_lab.app_worker", "normal-maps", "--job", jobPath };
@@ -688,27 +670,63 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
         }
     }
 
-    /// <summary>How many maps the store holds, how many were made with an older recipe, and its size.</summary>
-    public async Task<NormalMapStatus> NormalMapStatusAsync(
-        string storeRoot, string resultPath, CancellationToken cancellationToken = default)
+    private static async Task WriteNormalMapJobAsync(NormalMapJob job, string jobPath, CancellationToken cancellationToken)
     {
+        Directory.CreateDirectory(Path.GetDirectoryName(jobPath)!);
+        var payload = new
+        {
+            outputRoot = Path.GetFullPath(job.StoreRoot),
+            viewsRoot = Path.GetFullPath(job.ViewRoot),
+            xiris = job.Xiris,
+            remakeOlder = job.RemakeOlder,
+            sets = job.Sets ?? [],
+            generate = job.Generate,
+            colors = job.Colors,
+            sources = job.Sources.Select(source => new
+            {
+                path = source.Path,
+                relativePath = source.RelativePath,
+                sha256 = source.Sha256,
+                view = source.View,
+            }),
+        };
+        await File.WriteAllTextAsync(jobPath, JsonSerializer.Serialize(payload), cancellationToken);
+    }
+
+    /// <summary>How many maps the store holds, its size, and how many of the maps <paramref name="job"/>'s sources
+    /// use were made with an older recipe.</summary>
+    public async Task<NormalMapStatus> NormalMapStatusAsync(
+        NormalMapJob job, string jobPath, CancellationToken cancellationToken = default)
+    {
+        var resultPath = Path.ChangeExtension(jobPath, ".result.json");
         try
         {
+            await WriteNormalMapJobAsync(job, jobPath, cancellationToken);
             await RunWorkerAsync(
-                ["-m", "ffxi_texture_lab.app_worker", "normal-maps-status", "--root", storeRoot, "--result", resultPath],
+                ["-m", "ffxi_texture_lab.app_worker", "normal-maps-status", "--job", jobPath, "--result", resultPath],
                 null,
                 cancellationToken);
             return await ReadReportAsync<NormalMapStatus>(resultPath, cancellationToken);
         }
         finally
         {
+            File.Delete(jobPath);
             File.Delete(resultPath);
         }
     }
 
-    /// <summary>Installations for cards that are not NVIDIA (DirectML) convert the built-in models at setup, which
-    /// leaves this record; their normal maps use PBRFusion 4 converted to a DirectML graph.</summary>
-    public bool UsesDirectMl => File.Exists(Path.Combine(_projectRoot, "models", "pbrify", "4x-PBRify_UpscalerV4-directml-opset17.onnx.json"));
+    /// <summary>Whether this installation runs on DirectML, decided as the worker does (inference_settings.py):
+    /// a developer's choice, otherwise the installed build (a CUDA PyTorch is named torch-...+cu...).</summary>
+    public bool UsesDirectMl
+    {
+        get
+        {
+            if (EngineSettings.SessionBackend != ProcessingEngineSettings.DefaultBackend)
+                return EngineSettings.SessionBackend == "directml";
+            var packages = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(_pythonPath)!, "..", "Lib", "site-packages"));
+            return Directory.Exists(packages) && !Directory.EnumerateDirectories(packages, "torch-*+cu*.dist-info").Any();
+        }
+    }
 
     /// <summary>The normal-map model's main file: PBRFusion 4 itself (CUDA) or its converted weights (DirectML).</summary>
     public string NormalMapModelPath => UsesDirectMl
@@ -864,6 +882,17 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
         BuildStarterCatalogAsync(inventory.GameRoot, outputPath, progress, cancellationToken,
             inventory, previousCatalogPath);
 
+    /// <summary>UTF-8 on both sides: with the Windows code page, printing a path it lacks crashes Python.</summary>
+    internal static void SetPythonEnvironment(ProcessStartInfo start, string projectRoot)
+    {
+        start.Environment["PYTHONPATH"] = Path.Combine(projectRoot, "src");
+        start.Environment.Remove("PYTHONHOME");
+        start.Environment["PYTHONNOUSERSITE"] = "1";
+        start.Environment["PYTHONIOENCODING"] = "utf-8";
+        start.StandardOutputEncoding = Encoding.UTF8;
+        start.StandardErrorEncoding = Encoding.UTF8;
+    }
+
     private async Task RunWorkerAsync(
         IReadOnlyList<string> arguments,
         IProgress<string>? progress,
@@ -884,9 +913,7 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        startInfo.Environment["PYTHONPATH"] = Path.Combine(_projectRoot, "src");
-        startInfo.Environment.Remove("PYTHONHOME");
-        startInfo.Environment["PYTHONNOUSERSITE"] = "1";
+        SetPythonEnvironment(startInfo, _projectRoot);
         EngineSettings.ApplyTo(startInfo);
         foreach (var argument in arguments)
         {
@@ -1125,9 +1152,7 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            startInfo.Environment["PYTHONPATH"] = Path.Combine(_owner._projectRoot, "src");
-            startInfo.Environment.Remove("PYTHONHOME");
-            startInfo.Environment["PYTHONNOUSERSITE"] = "1";
+            SetPythonEnvironment(startInfo, _owner._projectRoot);
             _owner.EngineSettings.ApplyTo(startInfo);
             foreach (var argument in new[] { "-m", "ffxi_texture_lab.app_worker", "process-service" })
             {

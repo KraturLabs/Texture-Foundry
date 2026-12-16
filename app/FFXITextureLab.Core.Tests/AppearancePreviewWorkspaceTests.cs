@@ -43,6 +43,20 @@ public sealed class AppearancePreviewWorkspaceTests : IDisposable
     }
 
     [Fact]
+    public void SweepSkipsAPreviewAnotherProgramHolds()
+    {
+        var libraryRoot = Path.Combine(_root, "held-library");
+        var gameRoot = Path.Combine(_root, "held-game");
+        Directory.CreateDirectory(gameRoot);
+        var project = new PackProjectStore(Path.Combine(libraryRoot, "appearance-preview-runtime"))
+            .Create("Abandoned preview", gameRoot);
+        using var held = new FileStream(
+            Path.Combine(project.WorkspacePath, "held.bin"), FileMode.Create, FileAccess.Write, FileShare.None);
+
+        Assert.Equal(0, AppearancePreviewWorkspace.SweepStale(libraryRoot));
+    }
+
+    [Fact]
     public void WorkspaceLeavesRoomForDeepestPreviewFileUnderMaxPath()
     {
         // GitHub #4: a 100-character release root gives a 113-character library (+ "\work\storage"); the worker's

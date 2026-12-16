@@ -16,7 +16,7 @@ from unittest.mock import call, patch
 
 from PIL import Image
 
-from ffxi_texture_lab import app_worker
+from ffxi_texture_lab import app_worker, upscale
 from ffxi_texture_lab.app_worker import (
     _atomic_temporary_path,
     _representative_preview_candidates,
@@ -1030,7 +1030,7 @@ class AppWorkerTests(unittest.TestCase):
 
             output = io.StringIO()
             model_hash_calls = 0
-            original_sha256 = app_worker._sha256
+            original_sha256 = upscale._sha256
 
             def counting_sha256(path: Path) -> str:
                 nonlocal model_hash_calls
@@ -1038,7 +1038,7 @@ class AppWorkerTests(unittest.TestCase):
                     model_hash_calls += 1
                 return original_sha256(path)
 
-            with patch.object(app_worker, "_sha256", side_effect=counting_sha256):
+            with patch.object(upscale, "_sha256", side_effect=counting_sha256):
                 with redirect_stdout(output):
                     results = process_jobs(
                         [root / "missing-job.json", *job_paths],

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.1.5',
+    [string]$Version = '1.1.6',
     [string]$OutputRoot = 'work\releases'
 )
 
@@ -171,9 +171,11 @@ foreach ($relative in @('build','src\ffxi_texture_lab.egg-info')) {
 $startHere = @"
 FFXI TEXTURE FOUNDRY
 
-1. Extract the entire folder to a permanent location (path at most 100 characters).
-2. Use Windows x64 with a graphics card and a current driver: NVIDIA, or AMD as a preview (including the
-   graphics built into AMD processors, which work but are slow).
+1. Extract the entire folder to a permanent location such as C:\Games (path at most 100 characters). Don't use
+   Program Files: Windows doesn't let apps save files there.
+2. Use Windows x64 with a graphics card and a current driver: NVIDIA (driver 580 or newer), or AMD as a preview
+   (including the graphics built into AMD processors, which work but are slow). Setup needs about 10 GB free on
+   the C: drive for NVIDIA cards, less for others.
 3. Connect to the Internet, then double-click "Install FFXI Texture Foundry.cmd".
    Setup finds your graphics card, downloads the pinned runtime for it (about 3 GB for NVIDIA/CUDA; less for
    other cards, which use DirectML and convert the built-in models on this PC), and validates it.
@@ -192,12 +194,12 @@ within a few colour levels, but large textures need several times more video mem
 Models is available after installation for importing and assigning compatible Custom Models.
 Normal maps (experimental) are optional: turning them on downloads the model once (4.3 GB for NVIDIA, 1.9 GB
 for other cards; see models\PBRFUSION4_NOTICE.md).
-If setup reports a problem, fix it and run "Install FFXI Texture Foundry.cmd" again; it recreates only
-its own runtime folder and never touches your Library or generated textures.
+If setup reports a problem, fix it and run "Install FFXI Texture Foundry.cmd" again; it repairs its own runtime
+folder, downloads missing or damaged models again, and never touches your Library or generated textures.
 
 UPDATING: your Library lives in the folder you installed into, so don't start a new one. Close Texture Foundry,
 copy everything inside this folder into your existing one (choose Replace), then run
-"Install FFXI Texture Foundry.cmd" there again.
+"Install FFXI Texture Foundry.cmd" there again. It downloads the big runtime again only when that changed.
 
 Texture Foundry is free software under the GNU GPL v3 (LICENSE). Third-party licences: THIRD_PARTY_NOTICES.md.
 "@

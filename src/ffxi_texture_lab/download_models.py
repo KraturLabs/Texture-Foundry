@@ -86,6 +86,14 @@ NORMAL_MAP_DIRECTML_FILES = (
                  sha256="5113423d1b5fb7acef5cf1434d2a67df6a48f17f8da1dba98792f4a3b085895f"),
 )
 
+# The same file setup.ps1 -DownloadTexconv fetches; setup-runtime.ps1 restores it from here.
+TEXCONV = DownloadSpec(
+    filename="texconv.exe",
+    url="https://github.com/microsoft/DirectXTex/releases/download/may2026/texconv.exe",
+    size=966_480,
+    sha256="dcfdec10244e02cf5037fba089c55fb7e1326b1c8181742d77d15fa5cb5eef06",
+)
+
 SDXL_REPO = "stabilityai/stable-diffusion-xl-base-1.0"
 SDXL_REVISION = "462165984030d82259a11f4367a4eed129e94a7b"
 
@@ -134,60 +142,34 @@ def validate_file(path: Path, expected_size: int, expected_sha256: str) -> None:
 
 def download_pbrify(project_root: Path) -> None:
     target = project_root / "models" / "pbrify" / "4x-PBRify_UpscalerV4.safetensors"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    valid_existing = (
-        target.is_file()
-        and target.stat().st_size == PBRIFY_SIZE
-        and sha256(target) == PBRIFY_SHA256
-    )
-    if not valid_existing:
-        temporary = target.with_suffix(f"{target.suffix}.download")
-        print(f"Downloading PBRify V4 to {target}")
-        urllib.request.urlretrieve(PBRIFY_URL, temporary)
-        validate_file(temporary, PBRIFY_SIZE, PBRIFY_SHA256)
-        temporary.replace(target)
-    validate_file(target, PBRIFY_SIZE, PBRIFY_SHA256)
-    print(f"PBRify SHA-256: {PBRIFY_SHA256}")
+    fetch(DownloadSpec(target.name, PBRIFY_URL, PBRIFY_SIZE, PBRIFY_SHA256), target)
 
 
 def download_production_blend_models(project_root: Path) -> None:
-    target_dir = project_root / "models" / "character-upscaler-detour"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    for filename, url, size, expected_hash in PRODUCTION_BLEND_MODELS:
-        target = target_dir / filename
-        valid_existing = (
-            target.is_file()
-            and target.stat().st_size == size
-            and sha256(target) == expected_hash
-        )
-        if not valid_existing:
-            temporary = target.with_suffix(f"{target.suffix}.download")
-            print(f"Downloading production blend model to {target}")
-            urllib.request.urlretrieve(url, temporary)
-            validate_file(temporary, size, expected_hash)
-            temporary.replace(target)
-        validate_file(target, size, expected_hash)
-        print(f"{filename} SHA-256: {expected_hash}")
+    for model in PRODUCTION_BLEND_MODELS:
+        spec = DownloadSpec(*model)
+        fetch(spec, project_root / "models" / "character-upscaler-detour" / spec.filename)
 
 
 def download_research_upscalers(project_root: Path) -> None:
-    target_dir = project_root / "models" / "research-upscalers"
-    target_dir.mkdir(parents=True, exist_ok=True)
     for spec in RESEARCH_UPSCALERS:
-        target = target_dir / spec.filename
-        valid_existing = (
-            target.is_file()
-            and target.stat().st_size == spec.size
-            and sha256(target) == spec.sha256
-        )
-        if not valid_existing:
-            temporary = target.with_suffix(f"{target.suffix}.download")
-            print(f"Downloading research upscaler to {target}")
-            urllib.request.urlretrieve(spec.url, temporary)
+        fetch(spec, project_root / "models" / "research-upscalers" / spec.filename)
+
+
+def fetch(spec: DownloadSpec, target: Path, progress=None) -> None:
+    """Make target the pinned file, downloading it only when it is missing or damaged."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not (target.is_file() and target.stat().st_size == spec.size and sha256(target) == spec.sha256):
+        temporary = target.with_name(f"{target.name}.download")
+        print(f"Downloading {spec.filename} ({spec.size / 1e6:,.0f} MB) to {target}", flush=True)
+        resume_download(spec.url, temporary, spec.size, progress)
+        try:
             validate_file(temporary, spec.size, spec.sha256)
-            temporary.replace(target)
-        validate_file(target, spec.size, spec.sha256)
-        print(f"{spec.filename} SHA-256: {spec.sha256}")
+        except RuntimeError:
+            temporary.unlink()   # (a damaged download starts over next time rather than resuming)
+            raise
+        temporary.replace(target)
+    print(f"{spec.filename} SHA-256: {spec.sha256}", flush=True)
 
 
 def resume_download(url: str, temporary: Path, size: int, progress=None) -> None:
@@ -208,6 +190,9 @@ def resume_download(url: str, temporary: Path, size: int, progress=None) -> None
                 done += len(chunk)
                 if progress is not None:
                     progress(min(done, size), size)
+    if done < size:   # (read() ends quietly when the connection drops; the partial file stays to be resumed)
+        raise ConnectionError(f"The download stopped early, at {done / 1e6:,.0f} of {size / 1e6:,.0f} MB. "
+                              "Check the Internet connection and try again; it carries on where it stopped.")
 
 
 def download_normal_map_model(project_root: Path, progress=None, engine: str | None = None) -> Path:
@@ -220,21 +205,8 @@ def download_normal_map_model(project_root: Path, progress=None, engine: str | N
     specs = NORMAL_MAP_DIRECTML_FILES if engine == "directml" else (NORMAL_MAP_MODEL,)
     total, before = sum(spec.size for spec in specs), 0
     for spec in specs:
-        target = project_root / "models" / "pbrfusion4" / spec.filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not (target.is_file() and target.stat().st_size == spec.size and sha256(target) == spec.sha256):
-            temporary = target.with_name(f"{target.name}.download")
-            print(f"Downloading {spec.filename} ({spec.size / 1e9:.1f} GB, Apache-2.0) to {target}")
-            resume_download(spec.url, temporary, spec.size,
-                            None if progress is None else lambda done, _size, before=before: progress(before + done, total))
-            try:
-                validate_file(temporary, spec.size, spec.sha256)
-            except RuntimeError:
-                temporary.unlink()   # (a damaged download starts over next time rather than resuming)
-                raise
-            temporary.replace(target)
-        validate_file(target, spec.size, spec.sha256)
-        print(f"{spec.filename} SHA-256: {spec.sha256}")
+        fetch(spec, project_root / "models" / "pbrfusion4" / spec.filename,
+              None if progress is None else lambda done, _size, before=before: progress(before + done, total))
         before += spec.size
     return project_root / "models" / "pbrfusion4" / specs[0].filename
 
@@ -271,7 +243,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Download the Texture Lab's recorded model set.")
     parser.add_argument(
         "--only",
-        choices=["all", "production", "pbrify", "upscalers", "sdxl", "controlnet", "normal-maps"],
+        choices=["all", "production", "pbrify", "upscalers", "sdxl", "controlnet", "normal-maps", "texconv"],
         default="all",
         help="Download only one part of the model set.",
     )
@@ -289,7 +261,12 @@ def main() -> None:
         download_controlnet(project_root)
     if args.only in {"all", "normal-maps"}:
         download_normal_map_model(project_root)
+    if args.only == "texconv":
+        fetch(TEXCONV, project_root / "tools" / TEXCONV.filename)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, RuntimeError) as error:
+        raise SystemExit(str(error))

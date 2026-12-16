@@ -91,6 +91,19 @@ public sealed class FederatedLibraryRelocationTests : IDisposable
     }
 
     [Fact]
+    public async Task ADamagedPackPointerDoesNotStopTheMove()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var fixture = await CreateLegacyFixtureAsync("damaged-pointer");
+        File.WriteAllBytes(Path.Combine(fixture.OldRoot, "views", "locations", fixture.LocationId, "current.json"), new byte[200]);
+
+        Assert.True(FederatedLibraryRelocation.RelocateLegacyRootIfNeeded(fixture.ProjectRoot)!.Moved);
+
+        using var library = new FederatedLibrary(FederatedLibrary.DefaultRoot(fixture.ProjectRoot));
+        Assert.Null(library.CurrentPackGenerationRoot(fixture.LocationId));
+    }
+
+    [Fact]
     public async Task InterruptedRelocationRepairsJunctionsAndPointersOnNextCall()
     {
         if (!OperatingSystem.IsWindows())

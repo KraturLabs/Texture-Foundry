@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Generator
@@ -141,6 +143,27 @@ def _is_gpu_out_of_memory(error: BaseException) -> bool:
     # (ONNX Runtime) reports Windows' E_OUTOFMEMORY, 8007000E, and its session stays usable afterwards.
     return (any(kind.__name__ == "OutOfMemoryError" for kind in type(error).__mro__)
             or (type(error).__name__ == "RuntimeException" and "8007000E" in str(error)))
+
+
+# A driver that reset fails every later DAT in moments; a new process gets the card back.
+MAX_GPU_FAILURES_IN_A_ROW = 3
+
+
+def _is_gpu_failure(error: BaseException) -> bool:
+    """The graphics card or its runtime failed: not out of memory, and not a fault in this DAT's own files."""
+    return not _is_gpu_out_of_memory(error) and any(
+        frame.f_code is _run_cleaner.__code__ or Path(frame.f_code.co_filename).name == "upscale.py"
+        for frame, _line in traceback.walk_tb(error.__traceback__))
+
+
+def _raise_if_disk_full(error: BaseException) -> None:
+    """A full disk fails every DAT, so it stops the batch instead of marking the whole queue failed."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, OSError) and (
+                cause.errno == errno.ENOSPC or getattr(cause, "winerror", None) in (39, 112)):
+            raise RuntimeError(f"No space left on device: {error}") from error
+        cause = cause.__cause__ or cause.__context__
 
 
 def _run_cleaner(cleaner: object, sources: list[Image.Image], wrap_padding: int) -> list[Image.Image]:
@@ -675,6 +698,7 @@ def analyze_jobs(job_paths: list[Path]) -> list[dict[str, object]]:
                 source_path=source_label,
             )
         except Exception as error:  # Keep unrelated DATs independently resumable.
+            _raise_if_disk_full(error)
             if workflow_checkpoint:
                 _checkpoint_analysis(job_path, status="Failed", error=str(error))
             results.append(
@@ -2146,6 +2170,7 @@ class _PersistentProcessingState:
     cleaner_factory: _SharedCleanerFactory | None = None
     blend_cleaner_factory: _SharedCleanerFactory | None = None
     gpu_workload_mode: str | None = None
+    gpu_failures_in_a_row: int = 0
 
     def release_transient_memory(self) -> None:
         for factory in (self.cleaner_factory, self.blend_cleaner_factory):
@@ -2359,13 +2384,11 @@ def process_jobs(
         raise ValueError("Enhance recipes require the production GPU backend, not an injected cleaner.")
     elif blend_cleaner_factory is None:
         blend_cleaner_factory = cleaner_factory
-    model_hash = _sha256(model_path)
-    hdcube3_model_hash = (
-        model_hash if hdcube3_model_path.resolve() == model_path.resolve() else _sha256(hdcube3_model_path)
-    )
-    texturedat2_model_hash = (
-        model_hash if texturedat2_model_path.resolve() == model_path.resolve() else _sha256(texturedat2_model_path)
-    )
+    from .upscale import model_sha256
+
+    model_hash = model_sha256(model_path)
+    hdcube3_model_hash = model_sha256(hdcube3_model_path)
+    texturedat2_model_hash = model_sha256(texturedat2_model_path)
     if not recipes.is_default:
         model_hash = environment.model_identity
     persistent_configuration = (
@@ -2378,6 +2401,7 @@ def process_jobs(
         backend_identity,
         recipes.identity,
     )
+    run_state = persistent_state or _PersistentProcessingState()
     if persistent_state is None:
         shared_factory = _SharedCleanerFactory(cleaner_factory)
         shared_blend_factory = _SharedCleanerFactory(blend_cleaner_factory)
@@ -2457,6 +2481,7 @@ def process_jobs(
             total=len(job_paths),
             source_path=entry.source_label,
         )
+        run_state.gpu_failures_in_a_row = 0
 
     def record_failure(
         position: int,
@@ -2485,6 +2510,12 @@ def process_jobs(
                 "error": str(error),
             }
         )
+        if _is_gpu_failure(error):
+            run_state.gpu_failures_in_a_row += 1
+            if run_state.gpu_failures_in_a_row >= MAX_GPU_FAILURES_IN_A_ROW:
+                raise RuntimeError(
+                    f"The graphics card failed on {MAX_GPU_FAILURES_IN_A_ROW} files in a row: {error}"
+                ) from error
 
     def settle(entry: _PendingFinish) -> None:
         # As before the overlap, a failure while recording success (the Completed checkpoint
@@ -2492,6 +2523,7 @@ def process_jobs(
         try:
             record_success(entry, entry.finish())
         except Exception as error:
+            _raise_if_disk_full(error)
             record_failure(
                 entry.position, entry.job_path, entry.source_label, entry.workflow_checkpoint, error
             )
@@ -2597,6 +2629,7 @@ def process_jobs(
                     treatment_labels=treatment_labels,
                 )
             except Exception as error:
+                _raise_if_disk_full(error)
                 settle_all()  # earlier DATs' outcomes come first
                 record_failure(position, job_path, source_label, workflow_checkpoint, error)
                 if shared_factory.initialization_error is not None:
@@ -3803,6 +3836,7 @@ def build_jobs(
                 "error": None,
             }
         except Exception as error:
+            _raise_if_disk_full(error)
             if workflow_checkpoint:
                 _checkpoint_build(job_path, status="Failed", error=str(error))
             return position, source_label, {
@@ -4099,7 +4133,7 @@ def main() -> None:
     normal_maps_parser.add_argument("--gpu-control", type=Path)
     normal_maps_parser.add_argument("--prune", action="store_true", help="Remove maps no source uses instead")
     normal_maps_status_parser = subparsers.add_parser("normal-maps-status", help="Describe the normal-map store")
-    normal_maps_status_parser.add_argument("--root", required=True, type=Path)
+    normal_maps_status_parser.add_argument("--job", required=True, type=Path, help="The same job file normal-maps takes")
     normal_maps_status_parser.add_argument("--result", required=True, type=Path)
     subparsers.add_parser("normal-maps-download", help="Download the pinned normal-map model")
     capacity_parser = subparsers.add_parser(
@@ -4318,7 +4352,8 @@ def main() -> None:
         elif args.command == "normal-maps-status":
             from .normal_maps import status
 
-            _write_report(args.result, status(args.root))
+            job = json.loads(args.job.read_text(encoding="utf-8"))
+            _write_report(args.result, status(Path(job["outputRoot"]), list(job["sources"])))
         elif args.command == "normal-maps-download":
             from .download_models import download_normal_map_model
 

@@ -59,6 +59,31 @@ public class EnhanceRecipeTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData("\0\0\0")]
+    [InlineData("")]
+    [InlineData("{\"backend\": ")]
+    [InlineData("[]")]
+    public void DamagedSettingsAreSetAsideAndDefaultsUsed(string damaged)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var path = Path.Combine(root, "config", "inference.local.json");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, damaged);
+            // A file another program holds open isn't damaged: it stays, and the error says so.
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                Assert.Throws<IOException>(() => new ProcessingEngineSettings(root));
+            Assert.True(File.Exists(path));
+
+            Assert.Equal("auto", new ProcessingEngineSettings(root).SessionBackend);
+            Assert.False(File.Exists(path));
+            Assert.Equal(damaged, File.ReadAllText(path + ".broken"));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void UseForEnhanceSectionSitsBelowCompareModelsWithoutConnectorsOrContinue()
     {

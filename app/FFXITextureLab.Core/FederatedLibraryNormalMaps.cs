@@ -265,7 +265,7 @@ public sealed partial class FederatedLibrary
     private bool IsOwnPack(string folder)
     {
         var target = new DirectoryInfo(folder).ResolveLinkTarget(returnFinalTarget: true)?.FullName;
-        return target is not null && IsPathInside(target, Root);
+        return target is not null && IsPathInside(target, ManagedJunctionService.FinalPath(Root));
     }
 
     private static IEnumerable<NormalMapSource> FolderSources(string folder, string view)

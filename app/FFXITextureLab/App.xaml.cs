@@ -29,7 +29,8 @@ public partial class App : Application
             FoundryMessageWindow.ShowMessage(
                 null,
                 "Texture Foundry is already running",
-                "Texture Foundry is already open. Use the existing window before starting another copy.");
+                "Texture Foundry is already open or still starting. If its window doesn’t appear within a minute, " +
+                "end “FFXI Texture Foundry” in Task Manager and start it again.");
             Shutdown();
             return;
         }
@@ -53,12 +54,11 @@ public partial class App : Application
         }
         catch (Exception error)
         {
-            var logPath = WriteCrashLog(error);
+            var log = WriteCrashLog(error);
             FoundryMessageWindow.ShowMessage(
                 null,
                 "Texture Foundry could not start",
-                "Texture Foundry could not initialize its session.\n\n" +
-                $"Check for diagnostic details here: {logPath}",
+                $"{error.Message}\n\n{log}",
                 FoundryMessageKind.Error);
             Shutdown(-1);
         }
@@ -95,7 +95,7 @@ public partial class App : Application
             return;
         }
         _handlingFatalUiError = true;
-        var logPath = WriteCrashLog(e.Exception);
+        var log = WriteCrashLog(e.Exception);
         if (Dispatcher.HasShutdownStarted || (MainWindow is not null && !MainWindow.IsVisible))
         {
             return;
@@ -108,7 +108,7 @@ public partial class App : Application
                     MainWindow,
                     "Texture Foundry needs to close",
                     "Texture Foundry encountered an unexpected problem and needs to close.\n\n" +
-                    $"Check for diagnostic details here: {logPath}",
+                    log,
                     FoundryMessageKind.Error);
             }
             finally
@@ -118,34 +118,31 @@ public partial class App : Application
         }, DispatcherPriority.Send);
     }
 
+    /// <summary>Returns the sentence that tells the user where the details are.</summary>
     private static string WriteCrashLog(Exception error)
     {
-        try
+        foreach (var findRoot in new Func<string>[]
         {
-            string logRoot;
+            () => Path.Combine(ProjectLocator.FindProjectRoot(), "work", "app-logs"),
+            () => Path.Combine(ProjectLocator.UserDataRoot(), "logs"),
+        })
+        {
             try
             {
-                logRoot = Path.Combine(ProjectLocator.FindProjectRoot(), "work", "app-logs");
+                var logRoot = Directory.CreateDirectory(findRoot()).FullName;
+                var path = Path.Combine(
+                    logRoot,
+                    $"crash-{DateTimeOffset.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}.log");
+                File.WriteAllText(path,
+                    $"Recorded: {DateTimeOffset.Now:O}{Environment.NewLine}" +
+                    $"Application: FFXI Texture Foundry{Environment.NewLine}{Environment.NewLine}{error}");
+                return $"Check for diagnostic details here: {path}";
             }
             catch
             {
-                logRoot = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "FFXI Texture Foundry",
-                    "logs");
+                // Try the next place.
             }
-            Directory.CreateDirectory(logRoot);
-            var path = Path.Combine(
-                logRoot,
-                $"crash-{DateTimeOffset.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}.log");
-            File.WriteAllText(path,
-                $"Recorded: {DateTimeOffset.Now:O}{Environment.NewLine}" +
-                $"Application: FFXI Texture Foundry{Environment.NewLine}{Environment.NewLine}{error}");
-            return path;
         }
-        catch
-        {
-            return "Windows Application log (local crash-log write also failed)";
-        }
+        return "The diagnostic details could not be saved to a file.";
     }
 }

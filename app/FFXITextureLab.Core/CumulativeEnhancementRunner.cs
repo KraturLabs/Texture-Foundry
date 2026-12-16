@@ -8,7 +8,9 @@ public sealed record CumulativeEnhancementBatchResult(
     int Failed,
     EnhancementQueueSummary Queue,
     bool StoppedAfterCurrentDat = false,
-    int NewGpuDatCount = 0);
+    int NewGpuDatCount = 0,
+    string? CrashError = null,
+    bool StopRun = false);
 
 public sealed class CumulativeEnhancementRunner
 {
@@ -44,7 +46,8 @@ public sealed class CumulativeEnhancementRunner
             try
             {
                 if (_library.TryReuseQueuedVariant(item, _compatibility)) preflightReused++;
-                else remaining.Add(item);
+                else if (File.Exists(item.SourcePath)) remaining.Add(item);
+                else throw new FileNotFoundException("The game file is missing. Choose Check installations, then try again.");
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -56,7 +59,7 @@ public sealed class CumulativeEnhancementRunner
         if (queued.Length == 0)
         {
             return new CumulativeEnhancementBatchResult(candidates.Count, 0, preflightFailures,
-                _library.EnhancementQueueStatus(_compatibility));
+                _library.PendingEnhancementQueue());
         }
         var locationId = queued[0].LocationId;
         var items = queued.Where(item => item.LocationId.Equals(locationId, StringComparison.Ordinal)).ToArray();
@@ -64,10 +67,18 @@ public sealed class CumulativeEnhancementRunner
         var location = _library.Locations().Single(item => item.Id == locationId);
         var byPath = items.ToDictionary(item => DatCatalog.NormalizeRelativePath(item.RelativePath),
             StringComparer.OrdinalIgnoreCase);
-        using var batch = CumulativeBatchWorkspace.Create(_library.Root, location.Id, location.GameRoot, items);
-
         var completed = 0;
         var failed = preflightFailures;
+        CumulativeBatchWorkspace batch;
+        try
+        {
+            batch = CumulativeBatchWorkspace.Create(_library.Root, location.Id, location.GameRoot, items);
+        }
+        catch (Exception error) when (IsDiskFull(error))
+        {
+            return Crashed(error, stopRun: true);
+        }
+        using var ownedBatch = batch;
         try
         {
             progress?.Report(new LibraryProgress("scan", 0, batch.Manifests.Count,
@@ -111,7 +122,7 @@ public sealed class CumulativeEnhancementRunner
             if (batch.Manifests.Count == 0)
             {
                 return new CumulativeEnhancementBatchResult(attempted, 0, failed,
-                    _library.EnhancementQueueStatus(_compatibility));
+                    _library.PendingEnhancementQueue());
             }
 
             var recipe = items[0].RecipeId;
@@ -142,7 +153,7 @@ public sealed class CumulativeEnhancementRunner
                     attempted,
                     0,
                     failed,
-                    _library.EnhancementQueueStatus(_compatibility),
+                    _library.PendingEnhancementQueue(),
                     StopAfterCurrentDatRequested(stopAfterCurrentDatControlPath));
             }
 
@@ -164,7 +175,9 @@ public sealed class CumulativeEnhancementRunner
                 var item = byPath[relative];
                 if (!result.Completed || string.IsNullOrWhiteSpace(result.ReportPath) || !File.Exists(result.ReportPath))
                 {
+                    ThrowIfDiskFull(result.Error);
                     _library.MarkEnhancementFailed(item, result.Error ?? "Build did not complete.");
+                    byPath.Remove(relative);
                     failed++;
                     continue;
                 }
@@ -176,19 +189,22 @@ public sealed class CumulativeEnhancementRunner
                     if (report is null)
                     {
                         _library.MarkEnhancementFailed(item, "Build report was empty.");
+                        byPath.Remove(relative);
                         failed++;
                         continue;
                     }
                     await _library.RegisterBuiltDatAsync(
                         item, report, result.ReportPath, result.Manifest.Id, cancellationToken);
-                    _compatibility.RefreshRegisteredSource(item.SourceDatSha256);
+                    byPath.Remove(relative);
                     completed++;
+                    _compatibility.RefreshRegisteredSource(item.SourceDatSha256);
                 }
                 catch (Exception error) when (error is InvalidDataException or JsonException or FileNotFoundException)
                 {
                     // A source-specific report or exact-validation failure must not downgrade
                     // other successfully built DATs in the same batch.
                     _library.MarkEnhancementFailed(item, error.Message);
+                    byPath.Remove(relative);
                     failed++;
                 }
             }
@@ -196,7 +212,7 @@ public sealed class CumulativeEnhancementRunner
                 attempted,
                 completed,
                 failed,
-                _library.EnhancementQueueStatus(_compatibility),
+                _library.PendingEnhancementQueue(),
                 StopAfterCurrentDatRequested(stopAfterCurrentDatControlPath),
                 newGpuDatCount);
         }
@@ -204,15 +220,51 @@ public sealed class CumulativeEnhancementRunner
         {
             throw;
         }
+        catch (Exception error) when (IsDiskFull(error))
+        {
+            // Every later DAT would fail the same way. The rest stays queued until there is room.
+            return Crashed(error, stopRun: true);
+        }
         catch (Exception error)
         {
             foreach (var manifest in batch.Manifests)
             {
-                var item = byPath[DatCatalog.NormalizeRelativePath(manifest.SourceRelativePath)];
-                _library.MarkEnhancementFailed(item, error.Message);
+                if (byPath.TryGetValue(DatCatalog.NormalizeRelativePath(manifest.SourceRelativePath), out var item))
+                {
+                    _library.MarkEnhancementFailed(item, error.Message);
+                    failed++;
+                }
             }
-            throw;
+            return Crashed(error, stopRun: false);
         }
+
+        CumulativeEnhancementBatchResult Crashed(Exception error, bool stopRun) => new(
+            attempted, completed, failed, _library.PendingEnhancementQueue(),
+            StopAfterCurrentDatRequested(stopAfterCurrentDatControlPath),
+            CrashError: error.Message, StopRun: stopRun);
+    }
+
+    private static bool IsDiskFull(Exception? error)
+    {
+        for (; error is not null; error = error.InnerException)
+        {
+            // ERROR_DISK_FULL and ERROR_HANDLE_DISK_FULL
+            if (error.HResult is unchecked((int)0x80070070) or unchecked((int)0x80070027) || IsDiskFull(error.Message))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Windows, Python (errno 28) and SQLite word it differently.
+    private static bool IsDiskFull(string message) =>
+        new[] { "not enough space", "No space left", "Errno 28]", "disk is full" }
+            .Any(text => message.Contains(text, StringComparison.OrdinalIgnoreCase));
+
+    private static void ThrowIfDiskFull(string? workerError)
+    {
+        if (workerError is not null && IsDiskFull(workerError)) throw new IOException(workerError);
     }
 
     private static bool StopAfterCurrentDatRequested(string? controlPath) =>
@@ -249,6 +301,7 @@ public sealed class CumulativeEnhancementRunner
             manifest.Stages.Single(item => item.Name == stage).Status != JobStageStatus.Completed).ToArray();
         foreach (var manifest in failedEntries)
         {
+            ThrowIfDiskFull(manifest.LastError);
             var item = byPath[DatCatalog.NormalizeRelativePath(manifest.SourceRelativePath)];
             _library.MarkEnhancementFailed(item, manifest.LastError ?? $"{stage} did not complete.");
             batch.Remove(manifest);

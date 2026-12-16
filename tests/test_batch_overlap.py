@@ -238,3 +238,120 @@ def test_the_gpu_keeps_going_while_one_slow_dat_finishes(
 
     assert waited == [True]
     assert [row["status"] for row in results] == ["completed"] * 3
+
+
+def _gpu_lost(_call: int) -> None:
+    raise RuntimeError("CUDA error: the device is lost")
+
+
+def test_three_gpu_failures_in_a_row_end_the_batch(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="failed on 3 files in a row: CUDA error"):
+        _run(tmp_path, GrowCleaner(on_call=_gpu_lost))
+
+
+def test_gpu_failures_count_across_batches_until_a_dat_succeeds(tmp_path: Path) -> None:
+    from ffxi_texture_lab.app_worker import _PersistentProcessingState
+
+    state = _PersistentProcessingState()
+    failing = {1, 2, 4, 5, 6}   # the third DAT of the first batch works, and finishes inline
+    calls: list[int] = []
+
+    def fail_some(_call: int) -> None:
+        calls.append(1)
+        if len(calls) in failing:
+            _gpu_lost(0)
+
+    cleaner = GrowCleaner(on_call=fail_some)
+    first, _events = _run(tmp_path, cleaner, persistent_state=state)
+    assert [row["status"] for row in first] == ["failed", "failed", "completed"]
+    assert state.gpu_failures_in_a_row == 0
+
+    # Two more failures, then the next batch's first one is the third in a row.
+    (tmp_path / "second").mkdir()
+    jobs = _jobs(tmp_path / "second")
+    options = dict(model_path=tmp_path / "model.safetensors", cleaner_factory=lambda _path: cleaner,
+                   cache_root=tmp_path / "second-cache", selected_variant=VARIANT, direct_build=True,
+                   persistent_state=state)
+    with redirect_stdout(io.StringIO()):
+        assert [row["status"] for row in process_jobs(jobs[:2], **options)] == ["failed", "failed"]
+        with pytest.raises(RuntimeError, match="3 files in a row"):
+            process_jobs(jobs[2:], **options)
+
+
+def test_a_dat_finishing_in_the_background_resets_the_gpu_failures(tmp_path: Path) -> None:
+    from ffxi_texture_lab.app_worker import _PersistentProcessingState
+
+    state = _PersistentProcessingState(gpu_failures_in_a_row=2)
+    results, _events = _run(tmp_path, GrowCleaner(on_call=lambda call: _gpu_lost(call) if call > 1 else None),
+                            persistent_state=state)
+    assert [row["status"] for row in results] == ["completed", "failed", "failed"]
+
+
+def test_out_of_memory_and_damaged_files_do_not_end_the_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("selected output could not be written")
+
+    monkeypatch.setattr(color_pop, "prepare_selected_outputs", broken)
+    results, _events = _run(tmp_path, GrowCleaner())
+    assert [row["status"] for row in results] == ["failed"] * 3
+
+    class OutOfMemoryError(RuntimeError):
+        pass
+
+    def full(_call: int) -> None:
+        raise OutOfMemoryError("CUDA out of memory")
+
+    results, _events = _run(tmp_path / "memory", GrowCleaner(on_call=full))
+    assert [row["status"] for row in results] == ["failed"] * 3
+
+
+@pytest.mark.parametrize("where", ["gpu", "finish"])
+def test_a_full_disk_stops_the_batch_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    from ffxi_texture_lab import app_worker
+
+    calls: list[int] = []
+
+    def full(*_args, **_kwargs):
+        calls.append(1)
+        raise OSError(28, "Nicht genug Speicherplatz")
+
+    if where == "gpu":
+        monkeypatch.setattr(app_worker, "_save_png_atomic", full)
+    else:
+        monkeypatch.setattr(color_pop, "prepare_selected_outputs", full)
+    with pytest.raises(RuntimeError, match="No space left on device"):
+        _run(tmp_path, GrowCleaner())
+    if where == "gpu":
+        assert len(calls) == 1
+
+
+def test_a_full_disk_stops_analysis_and_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ffxi_texture_lab import app_worker
+
+    jobs = _jobs(tmp_path)
+    (tmp_path / "texconv.exe").write_bytes(b"not run")
+
+    def full(*_args, **_kwargs):
+        raise OSError(28, "full")
+
+    monkeypatch.setattr(app_worker, "analyze_job", full)
+    monkeypatch.setattr(app_worker, "build_job", full)
+    with redirect_stdout(io.StringIO()):
+        with pytest.raises(RuntimeError, match="No space left on device"):
+            app_worker.analyze_jobs(jobs)
+        with pytest.raises(RuntimeError, match="No space left on device"):
+            app_worker.build_jobs(jobs, variant=VARIANT, texconv_path=tmp_path / "texconv.exe")
+
+
+def test_a_model_is_hashed_again_only_when_its_file_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ffxi_texture_lab import upscale
+
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"first")
+    hashed: list[Path] = []
+    original = upscale._sha256
+    monkeypatch.setattr(upscale, "_sha256", lambda path: (hashed.append(path), original(path))[1])
+    first = upscale.model_sha256(model)
+    assert first == hashlib.sha256(b"first").hexdigest() == upscale.model_sha256(model) and len(hashed) == 1
+    model.write_bytes(b"other model")
+    assert upscale.model_sha256(model) == hashlib.sha256(b"other model").hexdigest() and len(hashed) == 2

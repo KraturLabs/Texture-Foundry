@@ -144,9 +144,7 @@ public sealed class CustomModelService
             WorkingDirectory = _projectRoot, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true
         };
-        start.Environment["PYTHONPATH"] = Path.Combine(_projectRoot, "src");
-        start.Environment.Remove("PYTHONHOME");
-        start.Environment["PYTHONNOUSERSITE"] = "1";
+        PythonWorker.SetPythonEnvironment(start, _projectRoot);
         start.Environment["FFXI_TEXTURE_FOUNDRY_GPU_BACKEND"] = "auto";
         start.ArgumentList.Add("-m");
         start.ArgumentList.Add("ffxi_texture_lab.custom_models");

@@ -197,7 +197,7 @@ def resolve_enhance_treatment(
     validated here, before any GPU work, so an unhealthy model can never be silently replaced.
     """
     from .upscale import (
-        DIRECTML_BYTES_PER_PIXEL, Blend50Cleaner, DirectMlPbrifyCleaner, PbrifyCleaner, VulkanCleaner,
+        DIRECTML_BYTES_PER_PIXEL, Blend50Cleaner, DirectMlPbrifyCleaner, PbrifyCleaner, VulkanCleaner, model_sha256,
     )
 
     backend_name = str(getattr(backend, "name", ""))
@@ -214,7 +214,7 @@ def resolve_enhance_treatment(
             source = source_paths[short]
             if not source.is_file():
                 raise FileNotFoundError(f"{builtin[1]} model is missing: {source}")
-            identities.append(_digest(source))
+            identities.append(model_sha256(source))
             labels.append(builtin[1])
             if backend_name == "vulkan":
                 from .ncnn_vulkan import validate_source_weights

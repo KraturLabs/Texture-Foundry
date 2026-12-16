@@ -165,12 +165,37 @@ def test_older_maps_stay_until_an_update_is_asked_for(tmp_path: Path) -> None:
     key = dxt_key(8, 8, False, TWO_COLOUR_8X8)
     store.record_map({**store.maps[(key, "normal")], "recipe": "an older recipe"})
     store.record_dat({**next(iter(store.dats.values())), "done": {"normal": "older", "height": "x"}})
-    assert status(root)["older"] == 1
+    assert status(root, [source])["older"] == 1
 
     calls.clear()
     assert make_normal_maps([source], root, depth=_luma_depth(calls))["made"] == 0 and calls == []
     assert make_normal_maps([source], root, depth=_luma_depth(calls), remake_older=True)["made"] == 1
-    assert status(root)["older"] == 0 and status(root)["maps"] == {"normal": 1, "height": 1}
+    assert status(root, [source])["older"] == 0 and status(root, [source])["maps"] == {"normal": 1, "height": 1}
+
+
+def test_only_maps_an_update_can_remake_count_as_older(tmp_path: Path) -> None:
+    """GitHub #8: maps of textures no longer used, or too large for the card, came back as older after every update."""
+    used = _dat(tmp_path / "1.DAT", _a1_block("model   wall", 8, 8, TWO_COLOUR_8X8))
+    replaced = _dat(tmp_path / "2.DAT", _a1_block("model   kabe0", 16, 8, WIDE_16X8))
+    root = tmp_path / "maps"
+    depth = _luma_depth([])
+    make_normal_maps([used, replaced], root, depth=depth)
+    store = Store(root)
+    for row in list(store.maps.values()):
+        store.record_map({**row, "recipe": "an older recipe"})
+    for row in list(store.dats.values()):
+        store.record_dat({**row, "done": {"normal": "older", "height": "older"}})
+    assert status(root, [used, replaced])["older"] == 4
+    assert status(root, [used])["older"] == 2   # the other pack's maps stay, but no update reaches them
+
+    depth.fits = lambda width, height: False
+    make_normal_maps([used], root, depth=depth, remake_older=True)
+    assert status(root, [used])["older"] == 0 and status(root, [used])["maps"] == {"normal": 2, "height": 2}
+    assert Store(root).resolved(dxt_key(8, 8, False, TWO_COLOUR_8X8), "normal") is not None   # the older map stays in use
+
+    depth.fits = lambda width, height: True
+    assert make_normal_maps([used], root, depth=depth, remake_older=True)["made"] == 1   # more memory: made after all
+    assert status(root, [used])["older"] == 0
 
 
 def test_folders_are_hard_links_and_stale_ones_go(tmp_path: Path) -> None:
@@ -406,7 +431,7 @@ def test_prune_removes_only_unused_maps_and_waits_for_unread_sources(tmp_path: P
 
     result = prune([kept], root)
     assert result["removed"] == 1 and result["freed_bytes"] > 0
-    assert status(root)["maps"] == {"normal": 1, "height": 1}
+    assert status(root, [kept])["maps"] == {"normal": 1, "height": 1}
     assert len(_rows(root, "dats.jsonl")) == 1
 
 
@@ -473,3 +498,198 @@ def test_directml_depth_refuses_an_invalid_result(tmp_path: Path) -> None:
     depth = DirectMlDepth(_stand_in_graph(tmp_path / "graph.onnx", broken=True), _require_directml())
     with pytest.raises(RuntimeError, match="invalid result"):
         depth(np.full((16, 16, 3), 128, dtype=np.uint8))
+
+
+def _blocks(count: int) -> list[bytes]:
+    """Two-colour 8x8 textures, each its own content."""
+    return [_a1_block(f"model   t{i}", 8, 8, struct.pack("<HHI", RED, i, 0) + struct.pack("<HHI", RED, i, 0x55555555) * 3)
+            for i in range(1, count + 1)]
+
+
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+@pytest.mark.parametrize("damage", ["empty", "zeros", "short"])
+@pytest.mark.parametrize("folder", ["normals", "heights"])
+def test_a_damaged_map_costs_only_its_texture_and_is_made_again(tmp_path: Path, damage: str, folder: str) -> None:
+    source = _dat(tmp_path / "1.DAT", *_blocks(3))
+    root = tmp_path / "store"
+    calls: list[int] = []
+    make_normal_maps([source], root, depth=_luma_depth(calls))
+    bad = sorted((root / folder).glob("*.png"))[1]
+    data = bad.read_bytes()
+    bad.write_bytes({"empty": b"", "zeros": bytes(len(data)), "short": data[:len(data) * 2 // 3]}[damage])
+
+    events: list[str] = []
+    write_xiris_pack(root, TEXCONV, lambda message, **_: events.append(message))
+    made = sorted(path.stem for path in (root / "xiris" / "maps").rglob("*.vmat" if folder == "normals" else "*.vhgt"))
+    assert made == sorted(path.stem for path in (root / folder).glob("*.png")) and len(made) == 2
+    assert not bad.exists() and "1 damaged" in events[-1]
+
+    calls.clear()
+    result = make_normal_maps([source], root, texconv=TEXCONV, depth=_luma_depth(calls))
+    assert result["made"] == 1 and len(calls) == 1 and bad.read_bytes() == data
+    assert result["xiris_maps"] == 3 and len(list((root / "xiris" / "maps").rglob("*.vhgt"))) == 3
+
+
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+def test_a_damaged_map_found_when_xiris_connects_is_made_again_in_the_same_run(tmp_path: Path) -> None:
+    source = _dat(tmp_path / "1.DAT", *_blocks(2))
+    root = tmp_path / "store"
+    calls: list[int] = []
+    make_normal_maps([source], root, depth=_luma_depth(calls))
+    next((root / "normals").glob("*.png")).write_bytes(b"")
+    result = make_normal_maps([source], root, texconv=TEXCONV, depth=_luma_depth(calls))
+    assert result["made"] == 1 and result["xiris_maps"] == 2
+
+
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+def test_a_stopped_pack_goes_on_and_never_passes_older_heights_as_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ffxi_texture_lab import normal_maps
+
+    source = _dat(tmp_path / "1.DAT", *_blocks(130))
+    root = tmp_path / "store"
+    make_normal_maps([source], root, texconv=TEXCONV, depth=_luma_depth([]))
+    pack = root / "xiris"
+    whole = {path.relative_to(pack): path.read_bytes() for path in pack.rglob("*") if path.is_file()}
+    for path in pack.rglob("*.vhgt"):
+        path.write_bytes(b"older")
+    (pack / "heights-recipe.txt").write_text("older\n", encoding="utf-8")
+    (pack / "index.bin").unlink()
+    original, kinds = normal_maps._texconv, []
+
+    def stopped(texconv, texture_format, pictures, out):
+        if len(pictures) == 30:   # the second group (they run side by side)
+            raise KeyboardInterrupt
+        return original(texconv, texture_format, pictures, out)
+
+    monkeypatch.setattr(normal_maps, "_texconv", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        write_xiris_pack(root, TEXCONV)
+    assert not (pack / "index.bin").exists() and len(list(pack.rglob("*.vhgt"))) == 100
+    assert b"older" not in {path.read_bytes() for path in pack.rglob("*.vhgt")}
+
+    kinds.clear()
+    monkeypatch.setattr(normal_maps, "_texconv",
+                        lambda *args: kinds.append(len(args[2])) or original(*args))
+    assert write_xiris_pack(root, TEXCONV) == 130
+    assert sum(kinds) == 30   # only what was missing
+    assert {path.relative_to(pack): path.read_bytes() for path in pack.rglob("*") if path.is_file()} == whole
+
+
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+def test_only_abandoned_temp_folders_are_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tempfile
+    import time
+
+    temp = tmp_path / "temp"
+    for name in ("tf-xiris-old", "tf-xiris-new", "someone-else"):
+        (temp / name / "dds").mkdir(parents=True)
+    for name in ("tf-xiris-old", "someone-else"):
+        os.utime(temp / name, (time.time() - 2 * 86400,) * 2)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    write_xiris_pack(tmp_path / "store", TEXCONV)
+    assert {path.name for path in temp.iterdir()} == {"tf-xiris-new", "someone-else"}
+
+
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+def test_texconv_failing_by_itself_never_removes_maps(tmp_path: Path) -> None:
+    source = _dat(tmp_path / "1.DAT", *_blocks(1))
+    root = tmp_path / "store"
+    make_normal_maps([source], root, depth=_luma_depth([]))
+    from ffxi_texture_lab import normal_maps
+
+    good = {path.stem: path for path in (root / "normals").glob("*.png")}
+    with pytest.raises(RuntimeError, match="texconv could not encode"):
+        normal_maps._texconv(TEXCONV, "NOT_A_FORMAT", good, tmp_path / "out")
+    assert all(path.is_file() for path in good.values())
+
+
+def test_a_log_cut_short_does_not_swallow_the_next_line(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    store.record_dat({"id": "a", "textures": [], "done": {}})
+    with store.dats_log.open("ab") as lines:
+        lines.write(b'{"id": "b", "text')
+    Store(tmp_path).record_dat({"id": "c", "textures": [], "done": {}})
+    assert set(Store(tmp_path).dats) == {"a", "c"}
+
+
+def test_players_pictures_are_read_once_one_at_a_time_and_progress_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ffxi_texture_lab import normal_maps
+
+    source = _wall_iwa_wide(tmp_path)
+    folder = tmp_path / "set" / "ROM" / "1" / "35"
+    _picture(folder / "000 wall orm.png", (10, 50, 90), mode="RGB")
+    _picture(folder / "001 iwa orm.png", (10, 50, 90), mode="RGB")
+    _picture(folder / "002 wide roughness.png", 7, (16, 8))
+    reads: list[str] = []
+    read = normal_maps._read_picture
+
+    def bomb_for_wide(path: Path) -> np.ndarray:
+        reads.append(path.name)
+        if path.name.startswith("002"):
+            raise Image.DecompressionBombError("a huge picture")
+        return read(path)
+
+    monkeypatch.setattr(normal_maps, "_read_picture", bomb_for_wide)
+    ticks = iter(range(0, 100000, 60))
+    monkeypatch.setattr(normal_maps.time, "monotonic", lambda: next(ticks))
+    saves: list[int] = []
+    save = Store.save_imports
+    monkeypatch.setattr(Store, "save_imports", lambda self, rows: (saves.append(len(rows)), save(self, rows))[1])
+    result = make_normal_maps([source], tmp_path / "store", depth=_luma_depth([]), sets=[str(tmp_path / "set")])
+    assert reads == ["000 wall orm.png", "001 iwa orm.png", "002 wide roughness.png"]
+    assert result["your_maps"] == 2 and saves == [1, 2, 3, 4, 5, 6, 6]
+    assert "a huge picture" in (tmp_path / "store" / "imports-report.txt").read_text(encoding="utf-8")
+
+
+def test_capacity_for_normal_maps_uses_directmls_own_budget() -> None:
+    from ffxi_texture_lab.gpu_capacity import capacity
+    from ffxi_texture_lab.normal_maps import DIRECTML_MODEL_BYTES, DIRECTML_PASS_BYTES_PER_PIXEL, map_size, pass_bytes
+
+    texture = {"width": 512, "height": 512, "texture_format": "DXT1", "texture_name": "model   wall"}
+    needed = DIRECTML_MODEL_BYTES + pass_bytes(*map_size(1024, 1024), DIRECTML_PASS_BYTES_PER_PIXEL)
+    assert capacity(needed, [texture], "directml")["normalMapsTooLarge"]["2"] == 0
+    assert capacity(needed - 1, [texture], "directml")["normalMapsTooLarge"]["2"] == 1
+
+
+def test_an_invalid_cuda_depth_runs_again_at_full_precision_or_is_refused() -> None:
+    torch = pytest.importorskip("torch", exc_type=ImportError)
+    if not torch.cuda.is_available():
+        pytest.skip("needs an NVIDIA card")
+    from types import SimpleNamespace
+
+    from ffxi_texture_lab.normal_maps import PBRFusion4Depth
+
+    class Vae(torch.nn.Module):
+        def __init__(self, broken: bool) -> None:
+            super().__init__()
+            self.weight, self.broken, self.seen = torch.nn.Parameter(torch.ones(1)), broken, []
+
+        def encode(self, x):
+            return SimpleNamespace(latent_dist=SimpleNamespace(mode=lambda: x))
+
+        def decode(self, x, return_dict):
+            self.seen.append(self.weight.dtype)
+            bad = self.broken or self.weight.dtype == torch.float16
+            return (x * self.weight * (float("nan") if bad else 0.5),)
+
+    class Unet(torch.nn.Module):
+        def forward(self, x, *_args, **_kwargs):
+            return (x,)
+
+    def depth(broken: bool) -> PBRFusion4Depth:
+        made = object.__new__(PBRFusion4Depth)
+        made.torch, made.device, made.scaling, made.timestep = torch, torch.device("cuda"), 1.0, None
+        made.prompt = made.task = torch.zeros(1, device="cuda").half()
+        made.vae, made.unet = Vae(broken).cuda().half(), Unet()
+        return made
+
+    rescued = depth(False)
+    height = rescued(np.full((384, 384, 3), 255, np.uint8))
+    assert np.isfinite(height).all() and rescued.vae.seen == [torch.float16, torch.float32]
+    assert rescued.vae.weight.dtype == torch.float16
+    with pytest.raises(RuntimeError, match="invalid result"):
+        depth(True)(np.full((384, 384, 3), 255, np.uint8))

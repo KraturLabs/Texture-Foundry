@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace FFXITextureLab.Core;
 
@@ -23,14 +25,33 @@ public sealed record LauncherDetachRequest(
     string GameRoot,
     LauncherConnection Connection);
 
+/// <summary>The launcher is linked to the pack of another Texture Foundry folder, which may since be gone.</summary>
+public sealed class OtherTextureFoundryLinkException(string target) : InvalidOperationException(
+    $"Another Texture Foundry folder is connected to this launcher: {target}. To use this one instead, choose " +
+    "Reconnect textures, which appears once this folder has enhanced textures. Only the link is replaced; no textures " +
+    "are deleted.");
+
+/// <summary>Cleanup was refused before anything changed. CanForget: every blocker is a launcher whose XIPivot is
+/// missing or unreadable, so the preflight passes with forgetUnavailable.</summary>
+public sealed class LauncherCleanupBlockedException(string message, bool canForget) : InvalidOperationException(message)
+{
+    public bool CanForget { get; } = canForget;
+}
+
 public sealed class LauncherDetachPlan
 {
-    internal LauncherDetachPlan(string managedViewRoot, IReadOnlyList<PlannedLauncherDetach> connections)
+    internal LauncherDetachPlan(
+        string managedViewRoot, IReadOnlyList<PlannedLauncherDetach> connections, bool replaceOtherFoundry,
+        bool skipOtherFoundry)
     {
+        ReplaceOtherFoundry = replaceOtherFoundry;
+        SkipOtherFoundry = skipOtherFoundry;
         ManagedViewRoot = managedViewRoot;
         Connections = connections;
     }
 
+    internal bool ReplaceOtherFoundry { get; }
+    internal bool SkipOtherFoundry { get; }
     internal string ManagedViewRoot { get; }
     internal IReadOnlyList<PlannedLauncherDetach> Connections { get; }
     public int ConnectionCount => Connections.Count;
@@ -63,8 +84,8 @@ public sealed class ManagedJunctionService
         {
             throw new IOException($"The managed junction path is already occupied: {link}");
         }
-        RejectCmdMetacharacters(link);
-        RejectCmdMetacharacters(target);
+        RejectCmdExpansion(link);
+        RejectCmdExpansion(target);
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
         var start = new ProcessStartInfo
         {
@@ -83,20 +104,35 @@ public sealed class ManagedJunctionService
         {
             throw new IOException($"Windows could not create the managed junction: {error}{output}".Trim());
         }
-        Verify(link, target);
+        try
+        {
+            Verify(link, target);
+        }
+        catch
+        {
+            // A link left behind here would block every later attach and detach.
+            try
+            {
+                Directory.Delete(link, recursive: false);
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            {
+                // The caller needs the failed check, not this one.
+            }
+            throw;
+        }
     }
 
     public void Verify(string linkPath, string expectedTargetPath)
     {
         var link = Path.GetFullPath(linkPath);
-        var expected = Path.TrimEndingDirectorySeparator(Path.GetFullPath(expectedTargetPath));
         if (!TryReadAttributes(link, out var attributes) || (attributes & FileAttributes.ReparsePoint) == 0)
         {
             throw new InvalidDataException($"The managed overlay is not a directory reparse point: {link}");
         }
         var resolved = new DirectoryInfo(link).ResolveLinkTarget(returnFinalTarget: true)?.FullName;
-        if (resolved is null || !Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved)).Equals(
-                expected, StringComparison.OrdinalIgnoreCase))
+        if (resolved is null ||
+            !FinalPath(resolved).Equals(FinalPath(expectedTargetPath), StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("The managed overlay junction points to an unexpected target.");
         }
@@ -112,6 +148,10 @@ public sealed class ManagedJunctionService
         }
     }
 
+    /// <summary>
+    /// The link's target, written under <paramref name="allowedRoot"/> as the caller spells it, so it compares
+    /// equal to the caller's own paths even when that root is itself reached through a link.
+    /// </summary>
     public string ResolveTargetInside(string linkPath, string allowedRoot)
     {
         var link = Path.GetFullPath(linkPath);
@@ -121,10 +161,63 @@ public sealed class ManagedJunctionService
         }
         var resolved = new DirectoryInfo(link).ResolveLinkTarget(returnFinalTarget: true)?.FullName ??
             throw new InvalidDataException("The managed overlay junction target could not be resolved.");
-        PathGuard.EnsureInside(resolved, allowedRoot,
+        var finalRoot = FinalPath(allowedRoot);
+        var finalTarget = FinalPath(resolved);
+        PathGuard.EnsureInside(finalTarget, finalRoot,
             "The existing Texture Foundry overlay points outside the managed pack generations.");
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved));
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+            Path.Combine(allowedRoot, Path.GetRelativePath(finalRoot, finalTarget))));
     }
+
+    /// <summary>
+    /// The target of a link into any Texture Foundry folder's pack generations, whether or not that folder still
+    /// exists; null for ordinary folders and for links to anything else.
+    /// </summary>
+    internal static string? PackTarget(string linkPath)
+    {
+        var target = new DirectoryInfo(Path.GetFullPath(linkPath)).ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+        return target is not null && Regex.IsMatch(
+            Path.TrimEndingDirectorySeparator(target),
+            @"\\views\\generations\\(?:[^\\]+\\){1,2}Texture Lab(?: Upscale| - [^\\]+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            ? target
+            : null;
+    }
+
+    /// <summary>The path with every link and substituted drive in its existing part resolved.</summary>
+    internal static string FinalPath(string path)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (!OperatingSystem.IsWindows())
+        {
+            return full;
+        }
+        for (var existing = full; existing is not null; existing = Path.GetDirectoryName(existing))
+        {
+            // 0x02000000 (FILE_FLAG_BACKUP_SEMANTICS) lets CreateFile open a folder; 7 shares everything, 3 opens existing.
+            using var handle = CreateFile(existing, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+            var buffer = new StringBuilder(32768);
+            if (handle.IsInvalid || GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0) == 0)
+            {
+                continue;
+            }
+            var final = buffer.ToString();
+            final = final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + final[8..]
+                : final.StartsWith(@"\\?\", StringComparison.Ordinal) ? final[4..]
+                : final;
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+                Path.Combine(final, Path.GetRelativePath(existing, full))));
+        }
+        return full;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(
+        string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandle(
+        SafeFileHandle file, StringBuilder path, uint length, uint flags);
 
     private static bool TryReadAttributes(string path, out FileAttributes attributes)
     {
@@ -145,9 +238,10 @@ public sealed class ManagedJunctionService
         }
     }
 
-    private static void RejectCmdMetacharacters(string path)
+    private static void RejectCmdExpansion(string path)
     {
-        if (path.IndexOfAny(['&', '|', '<', '>', '^', '"', '\r', '\n']) >= 0)
+        // The quotes in the mklink command protect & and ^, but not a quote or a %NAME% pair.
+        if (path.IndexOfAny(['"', '\r', '\n']) >= 0 || Regex.IsMatch(path, "%[^%]+%"))
         {
             throw new InvalidDataException("Managed junction paths contain unsupported Windows command characters.");
         }
@@ -178,16 +272,27 @@ public sealed class FederatedAttachmentService(
 
     private static (string Location, string Shared) OverlayNames(string friendly, bool legacy) => legacy
         ? (LegacyOverlayPrefix + friendly, LegacySharedOverlayName)
-        : (OverlayPrefix + friendly, SharedOverlayName);
+        // Windower keeps its overlays in one comma-separated setting.
+        : (OverlayPrefix + friendly.Replace(',', '_'), SharedOverlayName);
 
+    /// <param name="replaceOtherFoundry">
+    /// Also removes links another Texture Foundry folder made (never what they point to). Only for an action the
+    /// user takes on that game or launcher; automatic work leaves them alone, or two copies would fight over it.
+    /// </param>
+    /// <param name="skipOtherFoundry">Leaves those links and their settings entries alone instead of blocking.</param>
+    /// <param name="forgetUnavailable">Also passes launchers whose XIPivot is missing or unreadable.</param>
     public LauncherDetachPlan PreflightLauncherDetach(
         string managedViewRoot,
-        IReadOnlyList<LauncherDetachRequest> requests)
+        IReadOnlyList<LauncherDetachRequest> requests,
+        bool replaceOtherFoundry = false,
+        bool skipOtherFoundry = false,
+        bool forgetUnavailable = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(managedViewRoot);
         ArgumentNullException.ThrowIfNull(requests);
         var planned = new List<PlannedLauncherDetach>(requests.Count);
         var blockers = new List<string>();
+        var canForget = true;
         foreach (var request in requests)
         {
             if (!request.Connection.LocationId.Equals(request.LocationId, StringComparison.Ordinal))
@@ -201,30 +306,38 @@ public sealed class FederatedAttachmentService(
                 var diagnostic = LauncherIntegration.Inspect(request.Connection);
                 if (!diagnostic.IsReady)
                 {
+                    // Without the launcher folder there is no link or settings entry left to remove.
+                    if (forgetUnavailable || diagnostic.Code == LauncherDiagnosticCode.MissingLauncherFolder)
+                    {
+                        _ensureGameNotRunning(request.GameRoot, request.Connection.LauncherRoot);
+                        continue;
+                    }
                     blockers.Add(CleanupBlocker(request, $"{diagnostic.Status}: {diagnostic.Detail}"));
                     continue;
                 }
                 _ensureGameNotRunning(request.GameRoot, diagnostic.Endpoint!.LauncherRoot);
                 var snapshot = InspectCleanupSnapshot(
-                    request.LocationId, request.LocationName, managedViewRoot, diagnostic.Endpoint);
+                    request.LocationId, request.LocationName, managedViewRoot, diagnostic.Endpoint,
+                    replaceOtherFoundry, skipOtherFoundry);
                 planned.Add(new PlannedLauncherDetach(request, diagnostic.Endpoint, snapshot.IsAbsent));
             }
             catch (Exception error) when (IsCleanupInspectionFailure(error))
             {
+                canForget = false;
                 blockers.Add(CleanupBlocker(request, error.Message));
             }
         }
 
         if (blockers.Count > 0)
         {
-            throw new InvalidOperationException(
+            throw new LauncherCleanupBlockedException(
                 "Texture Foundry could not verify cleanup, so no library or generated-texture state was changed." +
                 Environment.NewLine + Environment.NewLine +
                 string.Join(Environment.NewLine + Environment.NewLine, blockers) +
                 Environment.NewLine + Environment.NewLine +
-                "Restore or correct these launcher connections, then retry.");
+                "Close the game, or restore these launcher connections, then retry.", canForget);
         }
-        return new LauncherDetachPlan(Path.GetFullPath(managedViewRoot), planned);
+        return new LauncherDetachPlan(Path.GetFullPath(managedViewRoot), planned, replaceOtherFoundry, skipOtherFoundry);
     }
 
     public int DetachLauncherConnections(LauncherDetachPlan plan)
@@ -238,7 +351,9 @@ public sealed class FederatedAttachmentService(
                 connection.Request.LocationName,
                 connection.Request.GameRoot,
                 plan.ManagedViewRoot,
-                connection.Endpoint);
+                connection.Endpoint,
+                plan.ReplaceOtherFoundry,
+                plan.SkipOtherFoundry);
         }
         return removed;
     }
@@ -257,7 +372,8 @@ public sealed class FederatedAttachmentService(
         string gameRoot,
         string generationRoot,
         XipivotEndpoint endpoint,
-        bool activate = true)
+        bool activate = true,
+        bool replaceOtherFoundry = false)
     {
         _ensureGameNotRunning(gameRoot, endpoint.LauncherRoot);
         generationRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(generationRoot));
@@ -301,11 +417,12 @@ public sealed class FederatedAttachmentService(
         {
             var generationsRoot = ManagedGenerationsRoot(generationRoot, locationId);
             var legacyPrefix = $"texture-lab-{key}-";
+            var ownLinkNames = OwnLinkNames(overlayRoot, generationsRoot, locationId);
             var replaceNames = XipivotConfiguration.ReadOverlayValues(endpoint, original)
-                .Where(name => IsManagedOverlayName(name, friendly, legacyPrefix))
+                .Where(name => ownLinkNames.Contains(name) || IsManagedOverlayName(name, friendly, legacyPrefix))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            foreach (var name in replaceNames)
+            foreach (var name in replaceNames.Union(ownLinkNames, StringComparer.OrdinalIgnoreCase))
             {
                 var link = Path.Combine(overlayRoot, name);
                 // The launcher configuration can outlive its junction when a worktree is
@@ -316,7 +433,7 @@ public sealed class FederatedAttachmentService(
                 {
                     continue;
                 }
-                var oldTarget = _junctions.ResolveTargetInside(link, generationsRoot);
+                var oldTarget = ResolveManagedTarget(link, generationsRoot, replaceOtherFoundry);
                 _junctions.RemoveLeaf(link, oldTarget);
                 removed.Add((link, oldTarget));
             }
@@ -332,7 +449,7 @@ public sealed class FederatedAttachmentService(
                 string oldTarget;
                 try
                 {
-                    oldTarget = _junctions.ResolveTargetInside(target.Link, generationsRoot);
+                    oldTarget = ResolveManagedTarget(target.Link, generationsRoot, replaceOtherFoundry);
                 }
                 catch (Exception error) when (error is InvalidDataException or InvalidOperationException)
                 {
@@ -376,7 +493,7 @@ public sealed class FederatedAttachmentService(
         {
             if (backup is not null && File.Exists(backup))
             {
-                File.Copy(backup, pivotIni, overwrite: true);
+                RestoreConfiguration(backup, pivotIni);
             }
             foreach (var createdLink in created.AsEnumerable().Reverse())
             {
@@ -397,7 +514,8 @@ public sealed class FederatedAttachmentService(
                 }
                 catch
                 {
-                    // The original link target remains untouched. The caller receives the primary failure.
+                    // The original link target remains untouched, or was already gone, so the link loaded nothing.
+                    // The caller receives the primary failure.
                 }
             }
             throw;
@@ -453,17 +571,22 @@ public sealed class FederatedAttachmentService(
         return DetachLocation(locationId, locationName, gameRoot, managedViewRoot, endpoint);
     }
 
+    /// <summary>Removes this library's links and settings entries; by default another Texture Foundry folder's
+    /// are left alone, so automatic work with nothing of its own there stays quiet.</summary>
     public int DetachLocation(
         string locationId,
         string locationName,
         string gameRoot,
         string managedViewRoot,
-        XipivotEndpoint endpoint)
+        XipivotEndpoint endpoint,
+        bool replaceOtherFoundry = false,
+        bool skipOtherFoundry = true)
     {
         var pivotIni = endpoint.ConfigurationPath;
         _ensureGameNotRunning(gameRoot, endpoint.LauncherRoot);
         using var installLock = AcquireLock(pivotIni);
-        var snapshot = InspectCleanupSnapshot(locationId, locationName, managedViewRoot, endpoint);
+        var snapshot = InspectCleanupSnapshot(
+            locationId, locationName, managedViewRoot, endpoint, replaceOtherFoundry, skipOtherFoundry);
         if (snapshot.IsAbsent)
         {
             return 0;
@@ -504,7 +627,7 @@ public sealed class FederatedAttachmentService(
         {
             if (backup is not null)
             {
-                File.Copy(backup, pivotIni, overwrite: true);
+                RestoreConfiguration(backup, pivotIni);
             }
             foreach (var link in removed)
             {
@@ -635,6 +758,13 @@ public sealed class FederatedAttachmentService(
             return false;
         }
         var friendly = Sanitize(locationName);
+        // A link from before the game was renamed still loads: synchronization attaches again to remove it.
+        if (!allowLegacyNames &&
+            OwnLinkNames(endpoint.OverlayRoot, ManagedGenerationsRoot(generationRoot, locationId), locationId)
+                .Any(name => !IsManagedOverlayName(name, friendly, $"texture-lab-{key}-")))
+        {
+            return false;
+        }
         return IsAttachedWithNames(friendly, generationRoot, generationsRoot, endpoint.OverlayRoot, active, legacy: false) ||
                (allowLegacyNames &&
                 IsAttachedWithNames(friendly, generationRoot, generationsRoot, endpoint.OverlayRoot, active, legacy: true));
@@ -675,11 +805,45 @@ public sealed class FederatedAttachmentService(
         }
     }
 
+    private string ResolveManagedTarget(string link, string generationsRoot, bool replaceOtherFoundry)
+    {
+        try
+        {
+            return _junctions.ResolveTargetInside(link, generationsRoot);
+        }
+        catch (InvalidOperationException) when (ManagedJunctionService.PackTarget(link) is not null)
+        {
+            var target = ManagedJunctionService.PackTarget(link)!;
+            return replaceOtherFoundry ? target : throw new OtherTextureFoundryLinkException(target);
+        }
+    }
+
+    /// <summary>This game's links whatever their name: renaming the game leaves links under its old name.</summary>
+    private HashSet<string> OwnLinkNames(string overlayRoot, string generationsRoot, string locationId)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in Directory.EnumerateDirectories(overlayRoot))
+        {
+            try
+            {
+                _junctions.ResolveTargetInside(path, Path.Combine(generationsRoot, locationId));
+                names.Add(Path.GetFileName(path));
+            }
+            catch (Exception error) when (IsCleanupInspectionFailure(error))
+            {
+                // An ordinary folder or someone else's link.
+            }
+        }
+        return names;
+    }
+
     private CleanupSnapshot InspectCleanupSnapshot(
         string locationId,
         string locationName,
         string managedViewRoot,
-        XipivotEndpoint endpoint)
+        XipivotEndpoint endpoint,
+        bool replaceOtherFoundry,
+        bool skipOtherFoundry)
     {
         var configurationText = File.ReadAllText(endpoint.ConfigurationPath);
         var overlayRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(endpoint.OverlayRoot));
@@ -692,11 +856,12 @@ public sealed class FederatedAttachmentService(
         var friendly = Sanitize(locationName);
         var key = locationId[..Math.Min(locationId.Length, 8)].ToLowerInvariant();
         var legacyPrefix = $"texture-lab-{key}-";
+        var candidateNames = OwnLinkNames(overlayRoot, generationsRoot, locationId);
         var managedNames = XipivotConfiguration.ReadOverlayValues(endpoint, configurationText)
-            .Where(name => IsManagedOverlayName(name, friendly, legacyPrefix))
+            .Where(name => candidateNames.Contains(name) || IsManagedOverlayName(name, friendly, legacyPrefix))
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        var candidateNames = managedNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToList();
+        candidateNames.UnionWith(managedNames);
         foreach (var legacy in new[] { false, true })
         {
             var names = OverlayNames(friendly, legacy);
@@ -724,12 +889,21 @@ public sealed class FederatedAttachmentService(
             }
             try
             {
-                links.Add((link, _junctions.ResolveTargetInside(link, generationsRoot)));
+                links.Add((link, ResolveManagedTarget(link, generationsRoot, replaceOtherFoundry)));
             }
-            catch (Exception error) when (IsCleanupInspectionFailure(error))
+            catch (OtherTextureFoundryLinkException) when (skipOtherFoundry)
             {
+                managedNames.RemoveAll(item => item.Equals(name, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception error) when (error is not OtherTextureFoundryLinkException &&
+                                          IsCleanupInspectionFailure(error))
+            {
+                var found = new DirectoryInfo(link).LinkTarget is { } target
+                    ? $"It links to {target}, which is not a Texture Foundry pack."
+                    : "It is an ordinary folder, not a link Texture Foundry made.";
                 throw new IOException(
-                    $"The Texture Foundry link could not be verified as managed: {link}", error);
+                    $"The Texture Foundry link could not be verified as managed: {link}{Environment.NewLine}" +
+                    $"{found} Move it somewhere else, then retry.", error);
             }
         }
 
@@ -890,8 +1064,28 @@ public sealed class FederatedAttachmentService(
     private static void WriteAtomically(string path, string text)
     {
         var temporary = path + $".{Guid.NewGuid():N}.tmp";
-        File.WriteAllText(temporary, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(temporary, path, overwrite: true);
+        try
+        {
+            File.WriteAllText(temporary, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
+    }
+
+    private static void RestoreConfiguration(string backup, string pivotIni)
+    {
+        try
+        {
+            File.Copy(backup, pivotIni, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A file that refuses this also refused the change. The links still have to be put back.
+        }
     }
 
     private static string Sanitize(string value)

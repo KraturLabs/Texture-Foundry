@@ -108,6 +108,8 @@ internal static class TextureLabCli
                             Console.Error.WriteLine($"{value.Phase}: {value.Completed:N0}/{value.Total:N0} {value.Message}")));
                     completed += result.Completed;
                     failed += result.Failed;
+                    if (result.CrashError is not null) Console.Error.WriteLine(result.CrashError);
+                    if (result.StopRun) throw new IOException(result.CrashError);
                     if (result.Attempted == 0 || result.Queue.QueuedSourceCount == 0)
                     {
                         Console.WriteLine(JsonSerializer.Serialize(new

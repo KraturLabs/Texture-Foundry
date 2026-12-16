@@ -19,6 +19,8 @@ namespace FFXITextureLab.Core
         private const string OwnerFile = "owner.txt";
         private const string ActiveFile = "active.txt";
         private const string LockFile = "setup.lock";
+        private const string Prefix = ".tf-";
+        private const string RunInstaller = "Double-click \"Install FFXI Texture Foundry.cmd\" in the Texture Foundry folder. Your enhanced textures are safe.";
         private readonly string record;
         private FileStream setupLock;
         public string Root { get; private set; }
@@ -101,7 +103,7 @@ namespace FFXITextureLab.Core
                 ";private-python=" + Hash(File.ReadAllBytes(Path.Combine(release, "runtime", "python", "provenance.json")));
             string identity = Identity(release, sid, compatibility);
             record = identity + "sha256=" + Hash(Encoding.UTF8.GetBytes(identity)) + "\n";
-            Root = Path.Combine(PublicRoot(), ".tf-" + ShortId(identity));
+            Root = Path.Combine(PublicRoot(), Prefix + ShortId(identity));
             ValidateBudget(release, Root);
         }
 
@@ -149,24 +151,29 @@ namespace FFXITextureLab.Core
 
         public void Validate()
         {
-            ValidateParents(Root);
-            Plain(Root);
-            DirectorySecurity acl = Security(Root);
+            ValidateOwned(Root, record);
+        }
+
+        private static void ValidateOwned(string root, string record)
+        {
+            ValidateParents(root);
+            Plain(root);
+            DirectorySecurity acl = Security(root);
             string sid = WindowsIdentity.GetCurrent().User.Value;
             if (!acl.AreAccessRulesProtected || acl.GetOwner(typeof(SecurityIdentifier)).Value != sid)
-                throw new IOException("Foreign or unprotected packaged environment: " + Root);
+                throw new IOException("Foreign or unprotected packaged environment: " + root);
             string[] expected = new[] { sid, "S-1-5-18", "S-1-5-32-544" };
             var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToArray();
             if (rules.Length != 3 || expected.Any(id => !rules.Any(r => r.IdentityReference.Value == id &&
                 r.AccessControlType == AccessControlType.Allow && r.FileSystemRights == FileSystemRights.FullControl &&
                 r.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit) &&
                 r.PropagationFlags == PropagationFlags.None && !r.IsInherited)))
-                throw new IOException("Unexpected packaged environment ACL: " + Root);
-            string owner = Path.Combine(Root, OwnerFile);
-            if (!File.Exists(owner)) throw new IOException("Unowned packaged environment; refusing adoption: " + Root);
+                throw new IOException("Unexpected packaged environment ACL: " + root);
+            string owner = Path.Combine(root, OwnerFile);
+            if (!File.Exists(owner)) throw new IOException("Unowned packaged environment; refusing adoption: " + root);
             Plain(owner);
             if (File.ReadAllText(owner, Encoding.UTF8) != record)
-                throw new IOException("Packaged environment identity/collision mismatch: " + Root);
+                throw new IOException("Packaged environment identity/collision mismatch: " + root);
         }
 
         public void BeginSetup()
@@ -260,22 +267,76 @@ namespace FFXITextureLab.Core
             else File.Move(pending, active);
         }
 
+        // Deletes this user's runtimes that nothing can use any more: this release folder's under an older
+        // identity, and those whose release folder is gone. Anything unproven is kept; returns the failures.
+        public string[] RemoveStale()
+        {
+            if (setupLock == null) throw new InvalidOperationException("Setup lock required.");
+            var failures = new System.Collections.Generic.List<string>();
+            string ownRelease = record.Split('\n')[2];
+            foreach (string root in Directory.GetDirectories(PublicRoot(), Prefix + "*"))
+            {
+                if (string.Equals(root, Root, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    string owner = Path.Combine(root, OwnerFile);
+                    if (!File.Exists(owner)) continue;
+                    string found = File.ReadAllText(owner, Encoding.UTF8);
+                    int end = found.IndexOf("sha256=", StringComparison.Ordinal);
+                    string[] lines = found.Split('\n');
+                    if (end < 0 || lines.Length != 6 || !lines[2].StartsWith("release=", StringComparison.Ordinal) ||
+                        lines[1] != "sid=" + WindowsIdentity.GetCurrent().User.Value ||
+                        found.Substring(end) != "sha256=" + Hash(Encoding.UTF8.GetBytes(found.Substring(0, end))) + "\n" ||
+                        Path.GetFileName(root) != Prefix + ShortId(found.Substring(0, end))) continue;
+                    if (lines[2] != ownRelease && !ReleaseIsGone(lines[2].Substring("release=".Length))) continue;
+                    ValidateOwned(root, found);
+                    string lockPath = Path.Combine(root, LockFile);
+                    PlainTree(root);
+                    using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        // A running worker keeps its python.exe locked, so this fails before anything else is lost.
+                        string python = Path.Combine(root, "Scripts", "python.exe");
+                        if (File.Exists(python)) File.Delete(python);
+                        foreach (string child in Directory.GetFileSystemEntries(root))
+                        {
+                            if (Path.GetFileName(child) == OwnerFile || Path.GetFileName(child) == LockFile) continue;
+                            if (Directory.Exists(child)) Directory.Delete(child, true); else File.Delete(child);
+                        }
+                    }
+                    Directory.Delete(root, true);
+                }
+                catch (Exception error) { failures.Add(root + ": " + error.Message); }
+            }
+            return failures.ToArray();
+        }
+
+        // Only a fixed disk that is there now counts, and the nearest folder still there must list nothing by that name.
+        private static bool ReleaseIsGone(string release)
+        {
+            string drive = Path.GetPathRoot(release);
+            if (drive.StartsWith("\\\\", StringComparison.Ordinal) || new DriveInfo(drive).DriveType != DriveType.Fixed || !Directory.Exists(drive)) return false;
+            string missing = release;
+            while (!Directory.Exists(Path.GetDirectoryName(missing))) missing = Path.GetDirectoryName(missing);
+            return !Directory.GetFileSystemEntries(Path.GetDirectoryName(missing))
+                .Any(entry => string.Equals(Path.GetFileName(entry), Path.GetFileName(missing), StringComparison.OrdinalIgnoreCase));
+        }
+
         public static string ResolvePython(string release)
         {
             if (!File.Exists(Path.Combine(release, "texturelab.runtime.json")))
                 return Path.Combine(Path.GetFullPath(release), ".venv", "Scripts", "python.exe");
             using (PackagedEnvironment env = new PackagedEnvironment(release))
             {
-                if (!Directory.Exists(env.Root)) throw new IOException("Texture Foundry runtime is not installed. Run the installer.");
+                if (!Directory.Exists(env.Root)) throw new IOException("Texture Foundry runtime is not installed. " + RunInstaller);
                 env.Validate();
                 Plain(Path.Combine(env.Root, LockFile));
                 using (new FileStream(Path.Combine(env.Root, LockFile), FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     string active = Path.Combine(env.Root, ActiveFile);
-                    if (!File.Exists(active)) throw new IOException("Packaged Python setup is incomplete. Run the installer.");
+                    if (!File.Exists(active)) throw new IOException("Packaged Python setup is incomplete. " + RunInstaller);
                     Plain(active);
                     if (File.ReadAllText(active, Encoding.UTF8) != env.record + "python=" + env.Python + "\n")
-                        throw new IOException("Packaged Python activation identity mismatch.");
+                        throw new IOException("Packaged Python activation identity mismatch. " + RunInstaller);
                     Plain(Path.Combine(env.Root, "Scripts")); Plain(env.Python);
                     return env.Python;
                 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import os
 import time
@@ -60,6 +61,11 @@ DIRECTML_FIXED_BYTES = 512 * 1024**2
 # any open session then crashes (0xC0000005, GitHub #5; 1.1.1-1.1.3 closed fixed-size sessions that way). Replacing
 # one (open the new, then drop the old) is safe.
 
+NO_USABLE_NVIDIA = (
+    "This installation was set up for an NVIDIA graphics card, but none is usable. Update the NVIDIA driver to "
+    "version 580 or newer and restart the PC. If the card changed, run the Texture Foundry installer again."
+)
+
 # Developer switch: "1" runs every CUDA model at full precision, to measure how far production's
 # reduced precision moves the output (scripts/compare-gpu-parity.py limits). Its cache stays separate.
 FORCE_FP32_ENV = "FFXI_TEXTURE_FOUNDRY_FORCE_FP32"
@@ -88,6 +94,17 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+@functools.lru_cache(maxsize=64)
+def _stamped_sha256(path: Path, _size: int, _mtime_ns: int) -> str:
+    return _sha256(path)
+
+
+def model_sha256(path: Path) -> str:
+    """A model file's hash, read again only when the file's size or time changed (a run asks at every batch)."""
+    info = path.stat()
+    return _stamped_sha256(path.resolve(), info.st_size, info.st_mtime_ns)
 
 
 def allocator_limit_bytes(free: int, total: int, reserved: int) -> int:
@@ -204,8 +221,7 @@ def resolve_pbrify_backend(
             device_id=device_id,
         )
     if requested == CUDA_GPU_BACKEND:
-        raise RuntimeError("This installation was set up for an NVIDIA graphics card, but none is usable. "
-                           "If the card changed, run the Texture Foundry installer again.")
+        raise RuntimeError(NO_USABLE_NVIDIA)
 
     dml_model = Path(
         os.environ.get(
@@ -215,19 +231,18 @@ def resolve_pbrify_backend(
     ).resolve()
     if not dml_model.is_file():
         raise FileNotFoundError(
-            "The DirectML model is missing. Reinstall Texture Foundry or run setup again: "
+            "The DirectML model is missing. Run the Texture Foundry installer again: "
             f"{dml_model}"
         )
     try:
         import onnxruntime as ort
     except ImportError as error:
         raise RuntimeError(
-            "The DirectML runtime is missing. Reinstall Texture Foundry or run setup again."
+            "The DirectML runtime is missing. Run the Texture Foundry installer again."
         ) from error
     if "DmlExecutionProvider" not in ort.get_available_providers():
         raise RuntimeError(
-            "DirectML is unavailable in this Python environment; reinstall Texture Foundry "
-            "with the Windows DirectML runtime."
+            "DirectML is unavailable in this Python environment; run the Texture Foundry installer again."
         )
     from .gpu_adapters import directml_adapter, list_adapters
 
@@ -246,7 +261,7 @@ def resolve_pbrify_backend(
         name=DIRECTML_GPU_BACKEND,
         display_name=display,
         cache_identity=(
-            f"directml-onnxruntime-{ort.__version__}-opset17-{_sha256(dml_model)}"
+            f"directml-onnxruntime-{ort.__version__}-opset17-{model_sha256(dml_model)}"
         ),
         execution_model_path=dml_model,
         device_id=directml_device_id,
@@ -266,7 +281,7 @@ class PbrifyCleaner:
     ) -> None:
         _load_cuda()
         if not torch.cuda.is_available():
-            raise RuntimeError("This installation was set up for an NVIDIA graphics card, but none is usable.")
+            raise RuntimeError(NO_USABLE_NVIDIA)
         self.workload_policy = gpu_workload_policy(gpu_workload_mode)
         self.device_id = device_id
         _cap_cuda_allocator(device_id)
@@ -356,7 +371,20 @@ class PbrifyCleaner:
 
     def _forward(self, batch: torch.Tensor) -> torch.Tensor:
         with torch.inference_mode():
-            return self.descriptor(batch).clamp_(0.0, 1.0)
+            result = self.descriptor(batch).clamp_(0.0, 1.0)
+            if torch.isfinite(result).all():
+                return result
+        if self.dtype != torch.float32:   # (reduced precision can overflow; the weights convert back exactly)
+            del result
+            try:
+                self.descriptor.to(dtype=torch.float32)
+                with torch.inference_mode():
+                    result = self.descriptor(batch.float()).clamp_(0.0, 1.0)
+                    if torch.isfinite(result).all():
+                        return result
+            finally:
+                self.descriptor.to(dtype=self.dtype)
+        raise RuntimeError("The graphics card returned an invalid picture (NaN), at full precision too.")
 
     def upscale_image(self, source: Image.Image, wrap_padding: int = 0) -> Image.Image:
         return self.upscale_images([source], wrap_padding=wrap_padding)[0]
@@ -522,9 +550,7 @@ def create_blend50_cleaner(
 ) -> Blend50Cleaner:
     _load_cuda()
     if not torch.cuda.is_available():
-        raise RuntimeError(
-            "This installation was set up for an NVIDIA graphics card, but none is usable."
-        )
+        raise RuntimeError(NO_USABLE_NVIDIA)
     return Blend50Cleaner(
         PbrifyCleaner(hdcube3_model_path, gpu_workload_mode, device_id=device_id),
         PbrifyCleaner(texturedat2_model_path, gpu_workload_mode, device_id=device_id),

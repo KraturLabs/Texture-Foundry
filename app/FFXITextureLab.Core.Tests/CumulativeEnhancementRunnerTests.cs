@@ -24,7 +24,6 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
         Assert.Equal(1, result.Completed);
         Assert.Equal(0, result.Failed);
         Assert.Equal(0, result.Queue.CompletedSourceCount);
-        Assert.Equal(1, result.Queue.ReusableSourceCount);
         Assert.Equal(0, result.Queue.QueuedSourceCount);
         Assert.Equal(0, result.Queue.FailedSourceCount);
         Assert.True(worker.DirectProcessObserved);
@@ -45,7 +44,6 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
         Assert.Equal(1, result.Completed);
         Assert.Equal(1, result.Failed);
         Assert.Equal(0, result.Queue.CompletedSourceCount);
-        Assert.Equal(1, result.Queue.ReusableSourceCount);
         Assert.Equal(1, result.Queue.FailedSourceCount);
         var failure = Assert.IsType<EnhancementFailureDetail>(library.LatestEnhancementFailure());
         Assert.Equal("ROM/1/1.DAT", failure.RelativePath);
@@ -75,7 +73,6 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
         var reused = await runner.RunNextBatchAsync();
         Assert.Equal(0, reused.Completed);
         Assert.Equal(0, reused.Failed);
-        Assert.Equal(1, reused.Queue.ReusableSourceCount);
         Assert.Empty(library.NextEnhancementBatch());
         Assert.Equal(1, worker.ProcessInvocationCount);
         Assert.Equal(1, worker.BuildInvocationCount);
@@ -90,7 +87,82 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
         Assert.Equal(2, result.Attempted);
         Assert.Equal(1, result.Failed);
         Assert.Equal(1, result.Completed);
-        Assert.Equal(1, result.Queue.ReusableSourceCount);
+    }
+
+    [Fact]
+    public async Task ACrashFailsItsBatchAndTheNextBatchStillRuns()
+    {
+        using var library = await CreateQueuedLibraryAsync("crash", 2);
+        var crashed = await new CumulativeEnhancementRunner(library,
+            new SuccessfulWorker(processError: new InvalidOperationException("The worker stopped."))).RunNextBatchAsync(1);
+        Assert.Equal("The worker stopped.", crashed.CrashError);
+        Assert.False(crashed.StopRun);
+        Assert.Equal((1, 0, 1), (crashed.Attempted, crashed.Completed, crashed.Failed));
+        Assert.Equal((1, 1), (crashed.Queue.QueuedSourceCount, crashed.Queue.FailedSourceCount));
+
+        var next = await new CumulativeEnhancementRunner(library, new SuccessfulWorker()).RunNextBatchAsync(1);
+        Assert.Null(next.CrashError);
+        Assert.Equal(1, next.Completed);
+    }
+
+    [Theory]
+    [InlineData("There is not enough space on the disk.")]
+    [InlineData("[Errno 28] No space left on device")]
+    public async Task AFullDiskStopsTheRunAndKeepsTheQueue(string message)
+    {
+        using var library = await CreateQueuedLibraryAsync("full", 2);
+        var result = await new CumulativeEnhancementRunner(library,
+            new SuccessfulWorker(processError: new InvalidOperationException(message))).RunNextBatchAsync(2);
+        Assert.True(result.StopRun);
+        Assert.Equal(message, result.CrashError);
+        Assert.Equal((2, 0), (result.Queue.QueuedSourceCount, result.Queue.FailedSourceCount));
+    }
+
+    [Fact]
+    public async Task CancellationStillThrowsAndKeepsTheQueue()
+    {
+        using var library = await CreateQueuedLibraryAsync("cancel", 1);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => new CumulativeEnhancementRunner(library,
+            new SuccessfulWorker(processError: new OperationCanceledException())).RunNextBatchAsync());
+        Assert.Equal(1, library.PendingEnhancementQueue().QueuedSourceCount);
+    }
+
+    [Fact]
+    public async Task AMissingGameFileFailsOnlyThatDat()
+    {
+        using var library = await CreateQueuedLibraryAsync("missing-file", 2);
+        File.Delete(library.NextEnhancementBatch()[0].SourcePath);
+        var result = await new CumulativeEnhancementRunner(library, new SuccessfulWorker()).RunNextBatchAsync();
+        Assert.Equal((1, 1), (result.Completed, result.Failed));
+        Assert.Null(result.CrashError);
+    }
+
+    [Fact]
+    public async Task AGameWhoseFolderIsGoneIsNotQueuedButAnotherWithTheSameFileIs()
+    {
+        using var library = await CreateQueuedLibraryAsync("a-first", 1);
+        library.DiscardPendingEnhancements();
+        var first = Assert.Single(library.Locations());
+        var second = library.RegisterLocation("Second", CreateGame("b-second", 1));
+        await library.ReconcileLocationAsync(second.Id);
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={library.DatabasePath};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO logical_location_path_membership(node_id,location_id,relative_path,policy_mode)
+                SELECT DISTINCT m.node_id,l.id,m.relative_path,m.policy_mode
+                FROM logical_location_path_membership m JOIN locations l WHERE true ON CONFLICT DO NOTHING;
+                """;
+            command.ExecuteNonQuery();
+        }
+        Directory.Delete(first.GameRoot, recursive: true);
+
+        Assert.Equal(1, library.QueueSelectedEnhancements().QueuedSourceCount);
+        Assert.Equal(second.Id, Assert.Single(library.NextEnhancementBatch()).LocationId);
+
+        Directory.Delete(second.GameRoot, recursive: true);
+        Assert.Equal(0, library.EnhancementQueuePreview().QueuedSourceCount);
     }
 
     private async Task<FederatedLibrary> CreateQueuedLibraryAsync(string name, int datCount)
@@ -170,7 +242,7 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private sealed class SuccessfulWorker(string? invalidBuildPath = null) : ICumulativeEnhancementWorker
+    private sealed class SuccessfulWorker(string? invalidBuildPath = null, Exception? processError = null) : ICumulativeEnhancementWorker
     {
         public bool DirectProcessObserved { get; private set; }
         public bool DirectBuildObserved { get; private set; }
@@ -228,6 +300,7 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
             EnhanceRecipes? enhanceRecipes = null)
         {
             ProcessInvocationCount++;
+            if (processError is not null) throw processError;
             DirectProcessObserved = directBuild;
             Assert.True(directBuild);
             var results = manifests.Select(manifest =>

@@ -55,6 +55,21 @@ public sealed class XirisIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void AFailedSetUpPutsTheirFolderBack()
+    {
+        var folder = Path.Combine(_root, "100%a%", "PlayOnlineViewer");   // a path mklink can't be given
+        var theirs = Path.Combine(folder, "materials");
+        Directory.CreateDirectory(theirs);
+        File.WriteAllText(Path.Combine(theirs, "index.bin"), "their maps");
+
+        Assert.Throws<InvalidDataException>(() =>
+            XirisIntegration.SetUp(XirisIntegration.Inspect(folder, _ours), _ours, replaceTheirs: true));
+
+        Assert.Equal("their maps", File.ReadAllText(Path.Combine(theirs, "index.bin")));
+        Assert.False(Directory.Exists(Path.Combine(folder, XirisIntegration.BackupName)));
+    }
+
+    [Fact]
     public void AChainToAnotherInstallsLinkIsFollowedNotBroken()
     {
         var retail = XirisIntegration.Inspect(_xiris, _ours);

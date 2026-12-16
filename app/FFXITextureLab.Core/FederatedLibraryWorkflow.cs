@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 
 namespace FFXITextureLab.Core;
@@ -149,7 +150,8 @@ public sealed record PackViewMaterializationReport(
     int DeltaPathCount,
     int HardLinkCount,
     int CopiedFileCount,
-    DateTimeOffset PromotedAtUtc);
+    DateTimeOffset PromotedAtUtc,
+    int DamagedTextureCount = 0);
 
 public sealed record OfflinePackSafetyReport(
     string GenerationId,
@@ -1519,7 +1521,7 @@ public sealed partial class FederatedLibrary
             DELETE FROM enhancement_queue
             WHERE recipe_id=$recipe AND state='complete';
             UPDATE enhancement_queue
-            SET state='queued',error=NULL,updated_at_utc=$updated
+            SET state='queued',updated_at_utc=$updated
             WHERE recipe_id=$recipe AND state='failed';
             """;
         command.Parameters.AddWithValue("$recipe", ActiveRecipe);
@@ -1601,6 +1603,8 @@ public sealed partial class FederatedLibrary
             preview.ActivationRequiredSourceCount);
     }
 
+    /// <summary>The next DATs to enhance. One that failed before keeps its error when resumed: those come last and
+    /// alone, so a DAT that crashes the worker takes no others with it.</summary>
     public IReadOnlyList<EnhancementQueueItem> NextEnhancementBatch(int limit = 16)
     {
         if (limit is < 1 or > 256)
@@ -1612,17 +1616,17 @@ public sealed partial class FederatedLibrary
             WITH RECURSIVE queued AS (
               SELECT * FROM enhancement_queue
               WHERE recipe_id=$recipe AND state='queued'
-              ORDER BY location_id,relative_path COLLATE NOCASE LIMIT $limit
+              ORDER BY error IS NOT NULL,location_id,relative_path COLLATE NOCASE LIMIT $limit
             ), requested_routing_sources(location_id,relative_path) AS (
               SELECT location_id,relative_path FROM queued
             )
             """ + RoutingContextCtes + """
             SELECT q.source_dat_sha256,q.recipe_id,q.relative_path,q.location_id,q.source_path,
                    q.policy_mode,q.scan_policy_json,q.scan_policy_sha256,
-                   COALESCE(c.is_world_area,0),COALESCE(c.is_furniture,0)
+                   COALESCE(c.is_world_area,0),COALESCE(c.is_furniture,0),q.error IS NOT NULL
             FROM queued q
             LEFT JOIN routing_contexts c ON c.location_id=q.location_id AND c.relative_path=q.relative_path
-            ORDER BY q.location_id,q.relative_path COLLATE NOCASE;
+            ORDER BY q.error IS NOT NULL,q.location_id,q.relative_path COLLATE NOCASE;
             """;
         command.Parameters.AddWithValue("$recipe", ActiveRecipe);
         command.Parameters.AddWithValue("$limit", limit);
@@ -1630,6 +1634,11 @@ public sealed partial class FederatedLibrary
         var rows = new List<EnhancementQueueItem>();
         while (reader.Read())
         {
+            var retry = reader.GetBoolean(10);
+            if (retry && rows.Count > 0)
+            {
+                break;
+            }
             EnhancementScanPolicy? policy = null;
             if (!reader.IsDBNull(6))
             {
@@ -1645,6 +1654,10 @@ public sealed partial class FederatedLibrary
             rows.Add(new EnhancementQueueItem(
                 reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
                 policy, EnhancementPolicies.RequireKnown(reader.GetString(5)), reader.GetBoolean(8), reader.GetBoolean(9)));
+            if (retry)
+            {
+                break;
+            }
         }
         return rows;
     }
@@ -1933,10 +1946,42 @@ public sealed partial class FederatedLibrary
             {
                 TryDeleteDirectory(directory);
             }
+            ForgetDeletedGenerations();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // Reclaiming old generations is housekeeping. The verified attached generation stays live.
+        }
+    }
+
+    /// <summary>Drops the database rows of every pack generation whose folder is gone.</summary>
+    private void ForgetDeletedGenerations()
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var directory in new DirectoryInfo(Path.Combine(ViewRoot, "generations")).GetDirectories())
+        {
+            existing.Add(directory.Name);
+            existing.UnionWith(directory.GetDirectories().Select(child => child.Name));
+        }
+        var gone = new List<string>();
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText = "SELECT id FROM pack_generations;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!existing.Contains(reader.GetString(0))) gone.Add(reader.GetString(0));
+            }
+        }
+        foreach (var id in gone)
+        {
+            using var lease = AcquireSerializedWrite();
+            using var transaction = BeginSerializedWrite();
+            ExecuteInTransaction(transaction, """
+                DELETE FROM pack_membership WHERE generation_id=$id;
+                DELETE FROM pack_generations WHERE id=$id;
+                """, ("$id", id));
+            transaction.Commit();
         }
     }
 
@@ -2016,7 +2061,16 @@ public sealed partial class FederatedLibrary
         var copies = 0;
         try
         {
-            VerifyLibraryObjects(membership, progress, cancellationToken);
+            var damaged = DamagedLibraryObjects(membership, progress, cancellationToken);
+            if (damaged.Count > 0)
+            {
+                membership = membership.Where(row => !damaged.Contains(row.ObjectSha256)).ToArray();
+                if (membership.Count == 0)
+                {
+                    throw new InvalidDataException(
+                        "None of the saved textures for this pack could be read. Enhance them again to remake them.");
+                }
+            }
 
             // Every destination directory is created once up front rather than once per row.
             foreach (var directory in membership
@@ -2122,7 +2176,7 @@ public sealed partial class FederatedLibrary
                 generationId, finalRoot,
                 membership.Count(item => item.LocationId is null),
                 membership.Count(item => item.LocationId is not null),
-                hardLinks, copies, promotedAt);
+                hardLinks, copies, promotedAt, damaged.Count);
         }
         catch
         {
@@ -2144,7 +2198,8 @@ public sealed partial class FederatedLibrary
     }
 
     /// <summary>
-    /// Confirms every library object this pack needs is present and intact.
+    /// The library objects this pack needs that are missing or damaged. The pack leaves them out, and their DATs
+    /// count as unfinished, so Enhance makes them again.
     /// <para>
     /// Objects are content-addressed and written by <see cref="PutObjectAsync"/>, which already hashes
     /// the copy before publishing it. An object that is still the same size and modification time as
@@ -2152,7 +2207,7 @@ public sealed partial class FederatedLibrary
     /// resized, or re-stamped is hashed in full before it is allowed into a pack.
     /// </para>
     /// </summary>
-    private void VerifyLibraryObjects(
+    private HashSet<string> DamagedLibraryObjects(
         IReadOnlyList<PackMembershipRow> membership,
         IProgress<LibraryProgress>? progress,
         CancellationToken cancellationToken)
@@ -2163,14 +2218,15 @@ public sealed partial class FederatedLibrary
             .ToArray();
         var known = ReadVerifiedObjects();
         var pending = new List<string>();
+        var damaged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var sha in required)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = ObjectPath(sha);
-            var info = new FileInfo(path);
+            var info = new FileInfo(ObjectPath(sha));
             if (!info.Exists)
             {
-                throw new InvalidDataException($"Library object {sha} is missing or corrupt.");
+                damaged.Add(sha);
+                continue;
             }
             if (!known.TryGetValue(sha, out var stamp) ||
                 stamp.Bytes != info.Length ||
@@ -2181,7 +2237,7 @@ public sealed partial class FederatedLibrary
         }
         if (pending.Count == 0)
         {
-            return;
+            return damaged;
         }
 
         progress?.Report(new LibraryProgress(
@@ -2197,13 +2253,10 @@ public sealed partial class FederatedLibrary
             },
             sha =>
             {
-                var path = ObjectPath(sha);
-                var info = new FileInfo(path);
-                if (!FileHash.Sha256(path).Equals(sha, StringComparison.OrdinalIgnoreCase))
+                if (IntactObject(sha, known) is { } stamp)
                 {
-                    throw new InvalidDataException($"Library object {sha} is missing or corrupt.");
+                    verified.Add((sha, stamp.Bytes, stamp.Mtime));
                 }
-                verified.Add((sha, info.Length, info.LastWriteTimeUtc.Ticks));
                 var done = Interlocked.Increment(ref checkedCount);
                 if (done % 50 == 0 || done == pending.Count)
                 {
@@ -2213,6 +2266,33 @@ public sealed partial class FederatedLibrary
                 }
             }));
         RecordVerifiedObjects(verified);
+        damaged.UnionWith(pending.Except(verified.Select(item => item.Sha), StringComparer.OrdinalIgnoreCase));
+        return damaged;
+    }
+
+    /// <summary>The object's file stamp when its content matches its name; null when it is missing, damaged or
+    /// unreadable. An unchanged stamp from an earlier check is trusted.</summary>
+    private (long Bytes, long Mtime)? IntactObject(
+        string sha, IReadOnlyDictionary<string, (long Bytes, long Mtime)> known)
+    {
+        var path = ObjectPath(sha);
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                return null;
+            }
+            var stamp = (info.Length, info.LastWriteTimeUtc.Ticks);
+            return (known.TryGetValue(sha, out var verified) && verified == stamp) ||
+                   FileHash.Sha256(path).Equals(sha, StringComparison.OrdinalIgnoreCase)
+                ? stamp
+                : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private Dictionary<string, (long Bytes, long Mtime)> ReadVerifiedObjects()
@@ -2356,23 +2436,53 @@ public sealed partial class FederatedLibrary
         return ReadPackGenerationRoot(locationPointer) ?? CurrentPackGenerationRoot();
     }
 
-    private static string? ReadPackGenerationRoot(string pointer)
+    private string? ReadPackGenerationRoot(string pointer) => ReadPackPointer(pointer)?.Root;
+
+    /// <summary>The generation a pointer names; null when there is none or the pointer is damaged, so the pack is
+    /// built again.</summary>
+    private (string Id, string Root)? ReadPackPointer(string pointer)
     {
         if (!File.Exists(pointer))
         {
             return null;
         }
-        using var document = JsonDocument.Parse(File.ReadAllText(pointer));
-        var root = document.RootElement.GetProperty("generationRoot").GetString();
-        return root is not null && Directory.Exists(root) ? root : null;
+        string? id;
+        string? root;
+        try
+        {
+            var document = JsonNode.Parse(File.ReadAllText(pointer));
+            id = document?["generationId"]?.GetValue<string>();
+            root = document?["generationRoot"]?.GetValue<string>();
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(root))
+        {
+            return null;
+        }
+        // A copied Texture Foundry folder still names the original's pack; use this folder's own copy of it.
+        var generations = Path.Combine(ViewRoot, "generations");
+        if (!IsPathInside(ManagedJunctionService.FinalPath(root), ManagedJunctionService.FinalPath(generations)))
+        {
+            var marker = Path.Combine(Path.DirectorySeparatorChar + "views", "generations") + Path.DirectorySeparatorChar;
+            root = Path.GetFullPath(root);
+            var index = root.LastIndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+            {
+                return null;
+            }
+            root = Path.Combine(generations, root[(index + marker.Length)..]);
+        }
+        return Directory.Exists(root) ? (id, root) : null;
     }
 
     public bool CurrentLocationPackMatchesCandidates(
         string locationId,
         IReadOnlyList<PackViewCandidate> candidates)
     {
-        var pointer = Path.Combine(ViewRoot, "locations", locationId, "current.json");
-        if (!File.Exists(pointer) || ReadPackGenerationRoot(pointer) is null)
+        if (ReadPackPointer(Path.Combine(ViewRoot, "locations", locationId, "current.json")) is not { } pack)
         {
             return false;
         }
@@ -2382,47 +2492,12 @@ public sealed partial class FederatedLibrary
         {
             return false;
         }
-        using var document = JsonDocument.Parse(File.ReadAllText(pointer));
-        var generationId = document.RootElement.GetProperty("generationId").GetString();
-        if (string.IsNullOrWhiteSpace(generationId))
-        {
-            return false;
-        }
-        var desired = BuildLocationPackMembership(candidates, location)
-            .OrderBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        using var command = _connection.CreateCommand();
-        command.CommandText = """
-            SELECT view_name,location_id,relative_path,object_sha256
-            FROM pack_membership WHERE generation_id=$generation
-            ORDER BY relative_path COLLATE NOCASE;
-            """;
-        command.Parameters.AddWithValue("$generation", generationId);
-        using var reader = command.ExecuteReader();
-        var current = new List<PackMembershipRow>();
-        while (reader.Read())
-        {
-            current.Add(new PackMembershipRow(
-                reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
-                reader.GetString(2), reader.GetString(3)));
-        }
-        return desired.Length == current.Count && desired.Zip(current).All(pair =>
-            pair.First.ViewName.Equals(pair.Second.ViewName, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(pair.First.LocationId, pair.Second.LocationId, StringComparison.Ordinal) &&
-            pair.First.RelativePath.Equals(pair.Second.RelativePath, StringComparison.OrdinalIgnoreCase) &&
-            pair.First.ObjectSha256.Equals(pair.Second.ObjectSha256, StringComparison.OrdinalIgnoreCase));
+        return PackHolds(pack.Id, BuildLocationPackMembership(candidates, location));
     }
 
     public bool CurrentPackMatchesCandidates(IReadOnlyList<PackViewCandidate> candidates)
     {
-        var pointer = Path.Combine(ViewRoot, "current.json");
-        if (!File.Exists(pointer) || CurrentPackGenerationRoot() is null)
-        {
-            return false;
-        }
-        using var document = JsonDocument.Parse(File.ReadAllText(pointer));
-        var generationId = document.RootElement.GetProperty("generationId").GetString();
-        if (string.IsNullOrWhiteSpace(generationId))
+        if (ReadPackPointer(Path.Combine(ViewRoot, "current.json")) is not { } pack)
         {
             return false;
         }
@@ -2431,31 +2506,42 @@ public sealed partial class FederatedLibrary
         {
             return false;
         }
-        var desired = BuildPackMembership(candidates, enabled)
-            .OrderBy(item => item.ViewName, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(item => item.LocationId, StringComparer.Ordinal)
-            .ThenBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        return PackHolds(pack.Id, BuildPackMembership(candidates, enabled));
+    }
+
+    private bool PackHolds(string generationId, IReadOnlyList<PackMembershipRow> desired)
+    {
+        static string Key(PackMembershipRow row) =>
+            $"{row.ViewName}|{row.LocationId}|{row.RelativePath}|{row.ObjectSha256}".ToUpperInvariant();
+
         using var command = _connection.CreateCommand();
         command.CommandText = """
             SELECT view_name,location_id,relative_path,object_sha256
-            FROM pack_membership WHERE generation_id=$generation
-            ORDER BY view_name COLLATE NOCASE,location_id,relative_path COLLATE NOCASE;
+            FROM pack_membership WHERE generation_id=$generation;
             """;
         command.Parameters.AddWithValue("$generation", generationId);
-        using var reader = command.ExecuteReader();
-        var current = new List<PackMembershipRow>();
-        while (reader.Read())
+        var current = new HashSet<string>(StringComparer.Ordinal);
+        using (var reader = command.ExecuteReader())
         {
-            current.Add(new PackMembershipRow(
-                reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
-                reader.GetString(2), reader.GetString(3)));
+            while (reader.Read())
+            {
+                current.Add(Key(new PackMembershipRow(
+                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.GetString(2), reader.GetString(3))));
+            }
         }
-        return desired.Length == current.Count && desired.Zip(current).All(pair =>
-            pair.First.ViewName.Equals(pair.Second.ViewName, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(pair.First.LocationId, pair.Second.LocationId, StringComparison.Ordinal) &&
-            pair.First.RelativePath.Equals(pair.Second.RelativePath, StringComparison.OrdinalIgnoreCase) &&
-            pair.First.ObjectSha256.Equals(pair.Second.ObjectSha256, StringComparison.OrdinalIgnoreCase));
+        var absent = desired.Where(row => !current.Remove(Key(row))).Select(row => row.ObjectSha256).ToArray();
+        if (current.Count > 0)
+        {
+            return false;
+        }
+        if (absent.Length == 0)
+        {
+            return true;
+        }
+        // Only damaged textures may be absent: building again would leave them out again.
+        var known = ReadVerifiedObjects();
+        return absent.Distinct(StringComparer.OrdinalIgnoreCase).All(sha => IntactObject(sha, known) is null);
     }
 
     private static List<PackMembershipRow> BuildPackMembership(
@@ -2511,9 +2597,7 @@ public sealed partial class FederatedLibrary
     {
         var root = CurrentPackGenerationRoot() ??
             throw new InvalidOperationException("Build a pack-view generation before validating it.");
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(ViewRoot, "current.json")));
-        var generationId = document.RootElement.GetProperty("generationId").GetString() ??
-            throw new InvalidDataException("The current pack pointer has no generation identity.");
+        var generationId = ReadPackPointer(Path.Combine(ViewRoot, "current.json"))!.Value.Id;
         var verifiedViews = 0;
         var verifiedSources = 0;
         var orders = new List<string>();

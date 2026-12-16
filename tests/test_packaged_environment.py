@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import uuid
@@ -280,3 +281,253 @@ def test_long_release_fails_before_any_native_package_work(installation, shell):
     assert '100-character' in result.stdout + result.stderr, result.stdout + result.stderr
     assert not (folder / 'calls.log').exists()
     assert not runtime.exists()
+
+
+# scripts/setup-runtime.ps1 (real releases) with a fake Python, fake downloads and fake graphics cards.
+
+@pytest.fixture(scope='module')
+def runtime_stub(tmp_path_factory):
+    folder = tmp_path_factory.mktemp('native-runtime')
+    source, exe = folder / 'Python.cs', folder / 'python.exe'
+    source.write_text(r'''
+using System;
+using System.IO;
+using System.Reflection;
+public class FakeRuntimePython {
+ public static int Main(string[] args) {
+  string exe=Assembly.GetExecutingAssembly().Location;
+  string root=Path.GetDirectoryName(Path.GetDirectoryName(exe));
+  string installed=Path.Combine(root,"installed.txt");
+  string joined=String.Join(" ",args);
+  string phase;
+  if(joined.Contains("-m venv")) phase="venv";
+  else if(joined.Contains("--force-reinstall")) phase="app-only";
+  else if(joined.Contains("requirements-cuda.txt") && joined.Contains("pip install")) phase="cuda";
+  else if(joined.Contains("requirements-directml.txt") && joined.Contains("pip install")) phase="directml";
+  else if(joined.Contains("requirements-advanced.txt") && joined.Contains("pip install")) phase="advanced";
+  else if(joined.Contains("pip install")) phase="app";
+  else if(joined.Contains("pip check")) phase="pip-check";
+  else if(joined.Contains("distributions")) phase="health";
+  else if(joined.Contains("download_models")) phase="files-"+args[args.Length-1];
+  else if(joined.Contains("onnx_export")) phase="convert";
+  else if(joined.Contains("environment_check")) phase="final";
+  else phase="pins";
+  File.AppendAllText(Environment.GetEnvironmentVariable("TF_TEST_LOG"),phase+"\n");
+  Console.Error.WriteLine("a harmless warning");
+  if((","+Environment.GetEnvironmentVariable("TF_TEST_FAIL")+",").Contains(","+phase+",")) return 23;
+  if(phase=="venv") {
+   string scripts=Path.Combine(args[args.Length-1],"Scripts");
+   Directory.CreateDirectory(scripts);
+   File.Copy(exe,Path.Combine(scripts,"python.exe"));
+  }
+  if(phase=="cuda" || phase=="directml") File.WriteAllText(installed,phase);
+  if(phase=="health") return File.Exists(installed) && joined.Contains("requirements-"+File.ReadAllText(installed)+".txt") ? 0 : 1;
+  return 0;
+ }
+}
+''', encoding='utf8')
+    result = ps(f'Add-Type -Path {q(source)} -OutputAssembly {q(exe)} -OutputType ConsoleApplication')
+    assert result.returncode == 0, result.stderr
+    return exe
+
+
+# Runtimes made here get their own prefix, so removing old ones can never reach a real .tf- runtime.
+TEST_PREFIX = '.tfx-'
+
+
+def remove_runtime(root):
+    root = Path(root)
+    assert root.parent == Path(os.environ['PUBLIC']) and root.name.startswith(TEST_PREFIX)
+    if root.exists():
+        shutil.rmtree(root)
+
+
+def make_release(runtime_stub, name):
+    folder = ROOT / 'work' / name
+    for part in ('scripts', 'runtime/python/tools', 'runtime/wheels', 'app'):
+        (folder / part).mkdir(parents=True)
+    for script in ('setup.ps1', 'setup-runtime.ps1', 'install-user-release.ps1'):
+        shutil.copy2(ROOT / 'scripts' / script, folder / 'scripts' / script)
+    shared = (ROOT / 'scripts/PackagedEnvironment.cs').read_text(encoding='utf8')
+    assert shared.count('Prefix = ".tf-"') == 1
+    (folder / 'scripts/PackagedEnvironment.cs').write_text(
+        shared.replace('Prefix = ".tf-"', f'Prefix = "{TEST_PREFIX}"'), encoding='utf8')
+    (folder / 'texturelab.runtime.json').write_text('{"runtimeArchitecture": 2}')
+    (folder / 'app/FFXI Texture Foundry.exe').write_text('never started')
+    for file in ('requirements.txt', 'requirements-advanced.txt', 'requirements-cuda.txt', 'requirements-directml.txt'):
+        (folder / file).write_text('x==1\n')
+    (folder / 'runtime/python/provenance.json').write_text('{}')
+    version = re.search(r"'ffxi-texture-lab==([^']+)'", (folder / 'scripts/setup-runtime.ps1').read_text()).group(1)
+    (folder / f'runtime/wheels/ffxi_texture_lab-{version}-py3-none-any.whl').write_text('')
+    shutil.copy2(runtime_stub, folder / 'runtime/python/tools/python.exe')
+    return folder
+
+
+def runtime_root(folder):
+    result = ps(f'Add-Type -LiteralPath {q(folder / "scripts/PackagedEnvironment.cs")}; '
+                f'(New-Object FFXITextureLab.Core.PackagedEnvironment({q(folder)})).Root')
+    assert result.returncode == 0, result.stderr
+    return Path(result.stdout.strip())
+
+
+@pytest.fixture
+def release(runtime_stub):
+    # Square brackets are wildcards to PowerShell and must not break setup.
+    folder = make_release(runtime_stub, f'setup-{uuid.uuid4().hex[:8]} [x]')
+    root = runtime_root(folder)
+    yield folder, root
+    remove_runtime(root)
+    shutil.rmtree(folder)
+
+
+def setup_runtime(folder, shell, *, card='NVIDIA GeForce RTX 5090', smi='12.0, 621.47', fail='', extra=''):
+    log = folder / 'calls.log'
+    log.unlink(missing_ok=True)
+    result = ps(f'''
+    function Get-CimInstance {{ param($Name) if ($Name -eq 'Win32_VideoController') {{ [pscustomobject]@{{ Name = {q(card)} }} }} }}
+    function nvidia-smi {{ {'' if ',' in smi or not smi else "if ($args -match 'compute_cap') { 'Field is not a valid field to query.'; return }"}
+      {f"foreach ($line in {q(smi)} -split ';') {{ $line }}" if smi else "throw 'no driver'"} }}
+    try {{ & {q(folder / 'scripts/setup.ps1')} -SelfContainedApp -Models current -DownloadTexconv {extra} }}
+    catch {{ Write-Output "$_"; exit 1 }}
+    ''', shell, dict(os.environ, TF_TEST_LOG=str(log), TF_TEST_FAIL=fail))
+    return result, log.read_text().split() if log.exists() else []
+
+
+OFFLINE = 'cuda,directml,advanced'
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_healthy_runtime_is_kept_and_an_unhealthy_one_rebuilt(release, shell):
+    folder, root = release
+    result, calls = setup_runtime(folder, shell)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ['files-production', 'files-texconv', 'venv', 'app', 'cuda', 'advanced', 'pip-check', 'pins', 'final']
+    assert (root / 'active.txt').exists()
+    (root / 'kept').write_text('')
+
+    # An update offline: only the application package is replaced.
+    result, calls = setup_runtime(folder, shell, fail=OFFLINE)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'app-only' in calls and 'venv' not in calls and (root / 'kept').exists()
+
+    # A problem elsewhere (models, card) leaves the runtime installed and active.
+    for problem in ('final', 'files-production'):
+        result, calls = setup_runtime(folder, shell, fail=problem)
+        assert result.returncode != 0
+        assert (root / 'kept').exists() and (root / 'active.txt').exists()
+    assert 'Extract the Texture Foundry zip again' in ' '.join(result.stdout.split())
+
+    # A damaged package: rebuilt. Interrupted on the way, it stays inactive and the next run finishes it.
+    result, calls = setup_runtime(folder, shell, fail='health,cuda')
+    assert result.returncode != 0 and 'CUDA PyTorch installation' in result.stdout
+    assert not (root / 'kept').exists() and not (root / 'active.txt').exists()
+    result, calls = setup_runtime(folder, shell)
+    assert result.returncode == 0 and 'venv' in calls and (root / 'active.txt').exists()
+
+    # Another kind of card, or -Force, rebuilds too.
+    result, calls = setup_runtime(folder, shell, card='AMD Radeon RX 7900 XTX', smi='')
+    assert result.returncode == 0 and 'venv' in calls and 'directml' in calls and 'convert' in calls
+    result, calls = setup_runtime(folder, shell, card='AMD Radeon RX 7900 XTX', smi='', extra='-Force')
+    assert result.returncode == 0 and 'venv' in calls
+
+
+@pytest.mark.parametrize('card,smi,expected', [
+    ('NVIDIA GeForce RTX 5090', '12.0, 621.47', 'cuda'),
+    ('NVIDIA GeForce RTX 5090', '', 'cuda'),                         # no answer from nvidia-smi keeps CUDA
+    ('NVIDIA GeForce RTX 5090', '12.0, 580.88;6.1, 580.88', 'cuda'),
+    ('NVIDIA GeForce GTX 1080', '6.1, 560.94', 'directml'),          # GitHub #1; CUDA's driver minimum is not its own
+    ('AMD Radeon RX 7900 XTX', '', 'directml'),
+])
+def test_build_follows_the_card(release, card, smi, expected):
+    result, calls = setup_runtime(release[0], SHELLS[0], card=card, smi=smi)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert expected in calls and not {'cuda', 'directml'} - {expected} & set(calls)
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+@pytest.mark.parametrize('smi', ['8.9, 572.16', '472.12'])   # (the second is too old to know compute_cap)
+def test_old_nvidia_driver_stops_before_any_work(release, shell, smi):
+    result, calls = setup_runtime(release[0], shell, smi=smi)
+    assert result.returncode != 0 and 'Update your NVIDIA driver' in ' '.join(result.stdout.split())
+    assert calls == [] and not release[1].exists()
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_only_provably_unused_runtimes_are_removed(release, runtime_stub, shell):
+    folder, root = release
+    others = {name: make_release(runtime_stub, f'setup-{uuid.uuid4().hex[:8]}') for name in ('gone', 'installed', 'altered')}
+    roots = {}
+    try:
+        for name, other in others.items():
+            assert setup_runtime(other, shell)[0].returncode == 0
+            roots[name] = runtime_root(other)
+        shutil.rmtree(others['gone'])
+        shutil.rmtree(others['altered'])
+        (roots['altered'] / 'owner.txt').write_text('not our record')
+        # This folder's runtime under its earlier identity.
+        assert setup_runtime(folder, shell)[0].returncode == 0
+        earlier = root
+        (folder / 'requirements-advanced.txt').write_text('x==2\n')
+        roots['current'] = runtime_root(folder)
+        assert roots['current'] != earlier
+        result, _ = setup_runtime(folder, shell)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not roots['gone'].exists() and not earlier.exists()
+        assert roots['installed'].exists() and roots['altered'].exists() and roots['current'].exists()
+    finally:
+        for path in roots.values():
+            remove_runtime(path)
+        for other in others.values():
+            shutil.rmtree(other, ignore_errors=True)
+
+
+def install(folder, shell, *, before='', extra=''):
+    # The shortcut service is faked, so the real desktop is never read or changed.
+    return ps(f'''
+    {before}
+    try {{ & {q(folder / 'scripts/install-user-release.ps1')} -SkipSetup -NoLaunch {extra} }}
+    catch {{ Write-Output "$_"; exit 1 }}
+    ''', shell)
+
+
+FAKE_SHORTCUT = '''
+function Test-Path {{ param([string]$LiteralPath, $PathType) $LiteralPath -like '*Texture Foundry.lnk' -or [IO.File]::Exists($LiteralPath) -or [IO.Directory]::Exists($LiteralPath) }}
+function New-Object {{ param($TypeName, $ComObject)
+  if (-not $ComObject) {{ throw 'unexpected' }}
+  $shell = [pscustomobject]@{{}}
+  $shell | Add-Member ScriptMethod CreateShortcut {{
+    $link = [pscustomobject]@{{ WorkingDirectory = {folder}; TargetPath = ''; Description = ''; IconLocation = ''; WindowStyle = 0 }}
+    $link | Add-Member ScriptMethod Save {{ throw 'cannot write this name' }} -PassThru
+  }} -PassThru
+}}
+'''
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_installer_protects_an_existing_library_and_survives_a_shortcut_failure(release, shell, tmp_path):
+    folder, _ = release
+    installed = tmp_path / 'installed'
+    (installed / 'work/storage').mkdir(parents=True)
+    (installed / 'work/storage/library.sqlite3').write_text('')
+    fake = FAKE_SHORTCUT.format(folder=q(installed))
+
+    result = install(folder, shell, before=fake)
+    assert result.returncode != 0 and 'already installed in' in result.stdout
+
+    result = install(folder, shell, before=fake, extra='-SeparateInstall')
+    output = ' '.join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert 'shortcut could not be created' in output and 'FFXI Texture Foundry is ready.' in output
+
+
+@pytest.mark.parametrize('shell', SHELLS)
+def test_installer_refuses_program_files(release, shell):
+    result = install(release[0], shell, before=f'$env:ProgramFiles = {q(release[0].parent)}', extra='-NoShortcut')
+    assert result.returncode != 0 and 'Windows protects this folder' in result.stdout
+
+
+def test_installer_started_inside_the_zip_says_to_extract_it(tmp_path):
+    shutil.copy2(ROOT / 'scripts/install-user-release.cmd', tmp_path / 'Install.cmd')
+    result = subprocess.run(['cmd', '/c', str(tmp_path / 'Install.cmd')], capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL)
+    assert result.returncode == 1 and 'Extract the whole zip first' in result.stdout

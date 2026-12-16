@@ -15,6 +15,9 @@ public partial class LibraryWindow
     private CancellationTokenSource? _normalMapCancellation;
     private Task _normalMapRun = Task.CompletedTask;
     private string? _normalMapGpuControlPath;
+    // Asked for while Enhance ran; they start when it ends.
+    private bool _normalMapsWaiting;
+    private bool _normalMapsRemakeWaiting;
     private bool _loadingNormalMaps;
     private Task? _gpuCapacityCheck;
     private GpuCapacity? _gpuCapacity;
@@ -166,16 +169,29 @@ public partial class LibraryWindow
     }
 
     /// <summary>Starts a run: with Make normal maps on, the AI makes the missing maps; with it off, a run still
-    /// takes in players' own maps and colour pictures when there are any (the job decides, off the UI thread).</summary>
+    /// takes in players' own maps and colour pictures when there are any (the job decides, off the UI thread).
+    /// While Enhance runs it only notes the request.</summary>
     internal void StartNormalMaps(bool remakeOlder = false)
     {
         if (_isClosing || _normalMapCancellation is not null)
         {
             return;
         }
+        remakeOlder |= _normalMapsRemakeWaiting;
+        _normalMapsWaiting = EnhancementRunning;
+        _normalMapsRemakeWaiting = EnhancementRunning && remakeOlder;
+        if (EnhancementRunning)
+        {
+            return;
+        }
         _normalMapCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _normalMapRun = MakeNormalMapsAsync(_normalMapCancellation, remakeOlder);
+        RefreshKeepAwake();
     }
+
+    internal Task NormalMapRun => _normalMapRun;
+
+    internal bool EnhancementRunning => _enhancementCancellation is not null;
 
     /// <summary>Frees the GPU for Enhance. Maps already made are kept; the next run makes the rest.</summary>
     internal async Task StopNormalMapsAsync()
@@ -239,10 +255,19 @@ public partial class LibraryWindow
             }
             _normalMapCancellation = null;
             cancellation.Dispose();
+            RefreshKeepAwake();
         }
         if (completed && !_isClosing)
         {
-            await OfferXirisSetupAsync();
+            try
+            {
+                await OfferXirisSetupAsync();
+            }
+            catch (Exception error) when (!_isClosing)
+            {
+                // Starting Enhance waits for this run, so a busy library must not fail it.
+                RecordDiagnostic("xiris", error.ToString());
+            }
         }
     }
 

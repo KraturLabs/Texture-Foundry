@@ -33,6 +33,10 @@ public sealed class CumulativeMaintenanceTests : IDisposable
         var stale = Path.Combine(libraryRoot, "runtime", "b", "locat2", "old-batch");
         Directory.CreateDirectory(stale);
         File.WriteAllText(Path.Combine(stale, ".batch.lock"), string.Empty);
+        using (new FileStream(Path.Combine(stale, "held.bin"), FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            Assert.Equal(0, CumulativeBatchWorkspace.SweepStale(libraryRoot));
+        }
         Assert.Equal(1, CumulativeBatchWorkspace.SweepStale(libraryRoot));
         Assert.False(Directory.Exists(stale));
     }
@@ -89,6 +93,30 @@ public sealed class CumulativeMaintenanceTests : IDisposable
         var batch = reopened.NextEnhancementBatch(2);
         Assert.Equal(2, batch.Count);
         Assert.All(batch, item => Assert.Equal("a-location", item.LocationId));
+    }
+
+    [Fact]
+    public void ResumedFailuresComeLastAndAlone()
+    {
+        var libraryRoot = Path.Combine(_root, "retry-library");
+        string recipe;
+        using (var library = new FederatedLibrary(libraryRoot))
+        {
+            recipe = library.ActiveRecipe;
+        }
+        InsertQueueRows(libraryRoot, Enumerable.Range(1, 4).Select(index =>
+            (new string((char)('a' + index), 64), recipe, $"ROM/1/{index}.DAT", "game", $"C:/g/{index}.DAT", "queued")).ToArray());
+        using var reopened = new FederatedLibrary(libraryRoot);
+        foreach (var item in reopened.NextEnhancementBatch(2)) reopened.MarkEnhancementFailed(item, "The worker crashed.");
+        Assert.Equal(4, reopened.ResumePendingEnhancements().QueuedSourceCount);
+
+        var seen = new List<string[]>();
+        while (reopened.NextEnhancementBatch(16) is { Count: > 0 } batch)
+        {
+            seen.Add(batch.Select(item => item.RelativePath).ToArray());
+            foreach (var item in batch) reopened.MarkEnhancementFailed(item, "Done.");
+        }
+        Assert.Equal([["ROM/1/3.DAT", "ROM/1/4.DAT"], ["ROM/1/1.DAT"], ["ROM/1/2.DAT"]], seen);
     }
 
     private static void InsertQueueRows(

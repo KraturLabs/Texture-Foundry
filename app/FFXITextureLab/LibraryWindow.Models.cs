@@ -42,7 +42,7 @@ public partial class LibraryWindow
         if (ModelsNav is null) return;
         _modelsReady = true;
         ModelsNav.Visibility = Visibility.Visible;
-        ModelsNav.IsEnabled = _modelOperation is null && _enhancementCancellation is null;
+        ModelsNav.IsEnabled = _modelOperation is null && _enhancementCancellation is null && !_packOperationRunning;
         RefreshModelDetails();
     }
 

@@ -118,6 +118,7 @@ public static class XirisIntegration
         EnsureNotRunning(install);
         Directory.CreateDirectory(ourPack);
         var current = Inspect(install.Folder, ourPack, install.GameRoot);
+        string? renamed = null;
         switch (current.State)
         {
             case XirisLinkState.Ours:
@@ -131,11 +132,20 @@ public static class XirisIntegration
                 break;
             case XirisLinkState.Theirs:
                 EnsureWritable(current);
-                Directory.Move(current.PackPath, FreeBackupPath(current.PackPath));
+                renamed = FreeBackupPath(current.PackPath);
+                Directory.Move(current.PackPath, renamed);
                 break;
         }
-        EnsureWritable(current);
-        new ManagedJunctionService().Create(current.PackPath, ourPack);
+        try
+        {
+            EnsureWritable(current);
+            new ManagedJunctionService().Create(current.PackPath, ourPack);
+        }
+        catch when (renamed is not null)
+        {
+            Directory.Move(renamed, current.PackPath);
+            throw;
+        }
     }
 
     /// <summary>Removes Texture Foundry's link and puts back what it renamed, if anything.</summary>

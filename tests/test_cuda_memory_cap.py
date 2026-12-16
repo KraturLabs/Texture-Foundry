@@ -146,3 +146,30 @@ def test_a_number_of_gib_rehearses_a_smaller_card(monkeypatch: pytest.MonkeyPatc
         with pytest.raises(ValueError, match="number of GiB"):
             upscale._cap_cuda_allocator(0)
     assert set_fraction.call_args.args == (6 / 16, 0)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_an_invalid_pass_runs_again_at_full_precision_or_is_refused(broken: bool) -> None:
+    torch = pytest.importorskip("torch", exc_type=ImportError)
+    upscale._load_cuda()
+
+    class Descriptor:
+        dtype, seen = torch.float16, []
+
+        def to(self, dtype):
+            self.dtype = dtype
+
+        def __call__(self, batch):
+            self.seen.append(batch.dtype)
+            return batch * float("nan") if broken or self.dtype == torch.float16 else batch * 2
+
+    cleaner = object.__new__(upscale.PbrifyCleaner)
+    cleaner.dtype, cleaner.descriptor = torch.float16, Descriptor()
+    cleaner.descriptor.seen = []
+    batch = torch.full((1, 3, 4, 4), 0.25, dtype=torch.float16)
+    if broken:
+        with pytest.raises(RuntimeError, match="invalid picture"):
+            cleaner._forward(batch)
+    else:
+        assert (cleaner._forward(batch) == 0.5).all()
+    assert cleaner.descriptor.seen == [torch.float16, torch.float32] and cleaner.descriptor.dtype == torch.float16

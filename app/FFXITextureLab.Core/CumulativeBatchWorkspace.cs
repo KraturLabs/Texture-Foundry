@@ -111,20 +111,33 @@ public sealed class CumulativeBatchWorkspace : IDisposable
                         FileAccess.ReadWrite,
                         FileShare.None);
                 }
-                catch (IOException)
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
                     continue;
                 }
                 staleLock.Dispose();
-                Directory.Delete(batchDirectory, recursive: true);
-                removed++;
+                if (TryDelete(batchDirectory, recursive: true)) removed++;
             }
             if (!Directory.EnumerateFileSystemEntries(locationDirectory).Any())
             {
-                Directory.Delete(locationDirectory);
+                TryDelete(locationDirectory, recursive: false);
             }
         }
         return removed;
+    }
+
+    // A leftover in use by another program must not stop the next run; a later sweep gets it.
+    private static bool TryDelete(string directory, bool recursive)
+    {
+        try
+        {
+            Directory.Delete(directory, recursive);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import struct
 import tempfile
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -188,10 +190,10 @@ class PBRFusion4Depth:
         from safetensors.torch import load_file
         from transformers import CLIPTextConfig, CLIPTextModel, CLIPTokenizer
 
-        from .upscale import allocator_limit_bytes
+        from .upscale import NO_USABLE_NVIDIA, allocator_limit_bytes
 
         if not torch.cuda.is_available():
-            raise RuntimeError("This installation was set up for an NVIDIA graphics card, but none is usable.")
+            raise RuntimeError(NO_USABLE_NVIDIA)
         self.torch = torch
         device = torch.device("cuda")
         # Enhance's cap: past it Windows backs CUDA memory with system RAM instead of failing, and the run crawls.
@@ -245,12 +247,25 @@ class PBRFusion4Depth:
         size = working_size(width, height)
         picture = cv2.resize(rgb.astype(np.float32), size).astype(np.float16)
         x = torch.tensor(picture).permute(2, 0, 1)[None].to(self.device) / 127.5 - 1
-        with torch.no_grad(), torch.autocast("cuda"):
-            # The posterior's mean rather than a random sample, so the same texture always gives the same map.
-            latents = self.vae.encode(x).latent_dist.mode() * self.scaling
-            prediction = self.unet(latents, self.timestep, encoder_hidden_states=self.prompt,
-                                   class_labels=self.task, return_dict=False)[0]
-            image = self.vae.decode(prediction / self.scaling, return_dict=False)[0]
+
+        def run(dtype: object) -> object:
+            with torch.no_grad(), torch.autocast("cuda", enabled=dtype == torch.float16):
+                # The posterior's mean rather than a random sample, so the same texture always gives the same map.
+                latents = self.vae.encode(x.to(dtype)).latent_dist.mode() * self.scaling
+                prediction = self.unet(latents, self.timestep, encoder_hidden_states=self.prompt.to(dtype),
+                                       class_labels=self.task.to(dtype), return_dict=False)[0]
+                return self.vae.decode(prediction / self.scaling, return_dict=False)[0]
+
+        image = run(torch.float16)
+        if not torch.isfinite(image).all():   # fp16 can overflow; the weights convert back exactly
+            del image
+            try:
+                self.vae.float(), self.unet.float()
+                image = run(torch.float32)
+            finally:
+                self.vae.half(), self.unet.half()
+            if not torch.isfinite(image).all():
+                raise RuntimeError("The normal-map model returned an invalid result on this graphics card.")
         depth = (image[0].float() / 2 + 0.5).clamp(0, 1).mean(0).cpu().numpy()
         return cv2.resize(depth, (width, height), interpolation=cv2.INTER_CUBIC)
 
@@ -497,13 +512,11 @@ class Store:
 
     def record_map(self, row: dict) -> None:
         self.maps[(row["key"], row["type"])] = row
-        with self.maps_log.open("a", encoding="utf-8") as lines:
-            lines.write(json.dumps(row) + "\n")
+        _append_line(self.maps_log, row)
 
     def record_dat(self, row: dict) -> None:
         self.dats[row["id"]] = row
-        with self.dats_log.open("a", encoding="utf-8") as lines:
-            lines.write(json.dumps(row) + "\n")
+        _append_line(self.dats_log, row)
 
     def dat_done(self, identity: str, *, current: bool = False) -> bool:
         done = (self.dats.get(identity) or {}).get("done") or {}
@@ -514,17 +527,63 @@ class Store:
         """Rewrite both logs with only the latest line for what is kept (after a clean-up)."""
         self.maps = {k: row for k, row in self.maps.items() if k[0] in keep_keys}
         self.dats = {k: row for k, row in self.dats.items() if k in keep_dats}
-        for path, rows in ((self.maps_log, self.maps.values()), (self.dats_log, self.dats.values())):
+        # (DATs first: stopped in between, forget() leaves a map listed and its DAT unfinished, which heals itself)
+        for path, rows in ((self.dats_log, self.dats.values()), (self.maps_log, self.maps.values())):
             temporary = path.with_name(path.name + ".tmp")
             temporary.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             os.replace(temporary, path)
 
+    def forget(self, damaged: set[Path]) -> None:
+        """Remove unreadable maps, so the next run makes them (or the copy of a player's map) again."""
+        slots = [slot for slot in self.maps if self.path(*slot) in damaged]
+        if slots:
+            for slot in slots:
+                del self.maps[slot]
+            keys = {key for key, _ in slots}
+            for row in self.dats.values():
+                if any(texture[2] in keys for texture in row["textures"]):
+                    row["done"] = {}
+            self.compact({key for key, _ in self.maps}, set(self.dats))
+        for path in damaged:
+            path.unlink(missing_ok=True)
 
-def _save_png(image: np.ndarray, target: Path) -> None:
+
+def _append_line(path: Path, row: dict) -> None:
+    with path.open("ab+") as lines:
+        if lines.seek(0, os.SEEK_END):
+            lines.seek(-1, os.SEEK_END)
+            if lines.read(1) != b"\n":   # a line cut short when the PC stopped must not swallow this one
+                lines.write(b"\n")
+        lines.write(json.dumps(row).encode("utf-8") + b"\n")
+
+
+PNG_END = b"\0\0\0\0IEND\xaeB`\x82"
+
+
+def _unreadable(path: Path) -> bool:
+    """Whether one of our PNGs is damaged (empty, zeros, cut short), as after a power cut; not one merely locked."""
+    from PIL import Image
+    try:
+        if path.read_bytes()[-12:] != PNG_END:
+            return True
+        with Image.open(path) as image:
+            image.load()
+    except PermissionError:
+        return False
+    except (OSError, ValueError, SyntaxError):
+        return True
+    return False
+
+
+def _save_png(image: np.ndarray, target: Path, *, flush: bool = True) -> None:
     from PIL import Image
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.stem}.{os.getpid()}.tmp.png")
-    Image.fromarray(image).save(temporary, compress_level=1)
+    with temporary.open("wb") as stream:
+        Image.fromarray(image).save(stream, format="PNG", compress_level=1)
+        if flush:   # (about 2 ms: without it a power cut leaves a file of zeros under the final name)
+            stream.flush()
+            os.fsync(stream.fileno())
     os.replace(temporary, target)
 
 
@@ -555,7 +614,6 @@ def make_normal_maps(
     Without `generate` no map is made by the model (and no model is loaded); a texture with a player's height gets
     none either, since its normal map is made from that height. `colors` keeps each texture's colour picture."""
     import importlib.util
-    import shutil
 
     engine = engine or active_engine()
     needed = (("cv2", "onnxruntime") if engine == "directml" else ("cv2", "diffusers", "transformers")) if generate \
@@ -570,7 +628,8 @@ def make_normal_maps(
     if texconv is not None and (store.maps or store.imports) and not (root / "xiris" / "index.bin").is_file():
         # A newly connected XIris gets the maps already made now, not after a run that can take hours.
         event("Normal maps: preparing the maps you have for XIris…", phase="normal-maps")
-        write_xiris_pack(root, texconv)
+        write_xiris_pack(root, texconv, event)
+        store = Store(root)   # (the pack may have dropped damaged maps, which this run then makes again)
     counts = {"made": 0, "none": 0, "too_large": 0, "failed": 0, "existing_dats": 0, "dats": len(sources)}
     started = time.perf_counter()
     seen: set[str] = set()
@@ -629,7 +688,10 @@ def make_normal_maps(
                     depth = (DirectMlDepth(model_path or default_directml_graph()) if engine == "directml"
                              else PBRFusion4Depth(model_path or default_model_path()))
                 if not getattr(depth, "fits", lambda w, h: True)(*size):
-                    counts["too_large"] += 1   # no line: more memory, or more of it free, makes it later
+                    counts["too_large"] += 1   # no new map: more memory, or more of it free, makes it later
+                    for map_type, recipe in MAP_TYPES.items():
+                        if remake_older and store.has(key, map_type):   # (its older map stays; see status)
+                            store.record_map({**store.maps[(key, map_type)], "too_large_for": recipe})
                     complete = False
                     continue
                 began = time.perf_counter()
@@ -682,7 +744,7 @@ def make_normal_maps(
         counts["links"] = sync_views(store, sources, views_root)
     if texconv is not None:
         event("Normal maps: updating the XIris pack…", phase="normal-maps")
-        counts["xiris_maps"] = write_xiris_pack(root, texconv)
+        counts["xiris_maps"] = write_xiris_pack(root, texconv, event)
     counts["seconds"] = round(time.perf_counter() - started, 1)
     summary = f"Normal maps: {counts['made']:,} made"
     if counts["too_large"]:
@@ -844,10 +906,12 @@ def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict
     """Texture Foundry's own copy of each chosen map, remade when its file changes and removed when it goes, and a
     normal map made from a player's height where they bring no normal. Returns how many textures use the player's
     maps and the report's lines."""
+    from PIL import Image
     old, rows, lines = store.imports, {}, []
-    pictures: dict[str, np.ndarray | Exception] = {}
+    last: tuple[str, np.ndarray | Exception] | None = None   # (only the latest picture: a set can be many GB)
     copies: dict[tuple[str, str, bool], Path] = {}   # (the same file and channel for several textures: one picture)
-    for (key, channel), mine in sorted(chosen.items()):
+    saved = time.monotonic()
+    for (key, channel), mine in sorted(chosen.items(), key=lambda item: (item[1]["path"], item[0])):
         row = {"key": key, "channel": channel, **mine}
         target = store.imported(key, channel)
         if old.get((key, channel)) == row and target.is_file():
@@ -855,12 +919,13 @@ def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict
             continue
         path = mine["path"]
         try:
-            if path not in pictures:
+            if last is None or last[0] != path:
+                picture = last = None   # (freed before the next one is read)
                 try:
-                    pictures[path] = _read_picture(Path(path))
-                except (OSError, ValueError) as error:
-                    pictures[path] = error
-            picture = pictures[path]
+                    last = (path, _read_picture(Path(path)))
+                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+                    last = (path, error)
+            picture = last[1]
             if isinstance(picture, Exception):
                 raise picture
             width, height = sizes.get(key, (picture.shape[1], picture.shape[0]))
@@ -875,18 +940,24 @@ def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict
             else:
                 _save_png(_channel(picture, mine["take"], channel, mine["invert"]), target)
                 copies[copy] = target
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
             lines.append(f"Not used: {path}: {error}")
             continue
         _forget_pack(store.root, key)
         rows[(key, channel)] = row
+        if time.monotonic() - saved > 30:   # (a run stopped here goes on from this point)
+            store.save_imports({**old, **rows})
+            saved = time.monotonic()
     for (key, channel), row in list(rows.items()):
         if channel != "height" or (key, "normal") in rows:
             continue
         made = {"key": key, "channel": "normal", "from": "height", "path": row["path"], "sig": row["sig"]}
         target = store.imported(key, "normal")
         if old.get((key, "normal")) != made or not target.is_file():
-            from PIL import Image
+            if _unreadable(store.imported(key, "height")):   # our copy is damaged: left out, the next run copies it again
+                del rows[(key, "height")]
+                lines.append(f"Not used this time, Texture Foundry's copy was damaged: {row['path']}")
+                continue
             with Image.open(store.imported(key, "height")) as image:
                 _save_png(normal_from_height(np.asarray(image, dtype=np.float32) / 65535), target)
             _forget_pack(store.root, key)
@@ -980,8 +1051,9 @@ def xiris_height(height: np.ndarray) -> np.ndarray:
 
 def _xiris_height_png(source: Path, target: Path) -> Path:
     from PIL import Image
-    height = np.asarray(Image.open(source), dtype=np.float32) / 65535
-    _save_png((xiris_height(height) * 65535 + 0.5).astype(np.uint16), target)
+    with Image.open(source) as image:
+        height = np.asarray(image, dtype=np.float32) / 65535
+    _save_png((xiris_height(height) * 65535 + 0.5).astype(np.uint16), target, flush=False)
     return target
 
 
@@ -1011,7 +1083,29 @@ def _sized(path: Path, size: tuple[int, int], mode: str | None = None) -> np.nda
     return picture
 
 
-def write_xiris_pack(root: Path, texconv: Path) -> int:
+def _texconv(texconv: Path, texture_format: str, pictures: dict[str, Path], out: Path) -> dict[str, Path]:
+    """Encode a group's PNGs -> {key: DDS}. Keys whose PNG is damaged are left out; any other failure raises."""
+    import subprocess
+    out.mkdir(parents=True)
+    made = {key: out / f"{picture.stem}.dds" for key, picture in pictures.items()}
+
+    def run(keys: Iterable[str]) -> str:
+        done = subprocess.run([str(texconv), "-nologo", "-y", "-f", texture_format, "-o", str(out)] +
+                              [str(pictures[key]) for key in keys], capture_output=True,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return "" if done.returncode == 0 else (done.stdout + done.stderr).decode(errors="replace").strip()[-400:]
+    if pictures and run(pictures):
+        for key in pictures:
+            if made[key].is_file():
+                continue
+            if _unreadable(pictures[key]):
+                del made[key]
+            elif (problem := run([key])) or not made[key].is_file():
+                raise RuntimeError(f"texconv could not encode the map for {key}: {problem}")
+    return made
+
+
+def write_xiris_pack(root: Path, texconv: Path, event: Callable[..., None] = lambda message, **details: None) -> int:
     """<root>/xiris in XIris's material-pack format (XIris src/native/material_maps.hpp): maps/<2 hex>/<key>.vmat,
     each the normal map's BC5 mip chain down to 4 texels a side plus a roughness / metal chain (red, green) of the
     same size, and index.bin ("VMIX", count, sorted (content key, map key) pairs). Beside each .vmat, <key>.vhgt holds
@@ -1022,8 +1116,12 @@ def write_xiris_pack(root: Path, texconv: Path) -> int:
     gets theirs, at the size of the largest map it has (a flat normal where none is given). A file older than what
     it is made from, or a .vhgt made by another XIRIS_HEIGHT_RECIPE, is made again; index.bin is replaced in one
     step, and XIris reads it when the game starts. pack.ini says XIris keeps its own roughness and metal
-    (XIRIS_PACK_INI), so a player's roughness shows only in XIris builds that don't read pack.ini (1.0.15 and older)."""
-    import subprocess
+    (XIRIS_PACK_INI), so a player's roughness shows only in XIris builds that don't read pack.ini (1.0.15 and older).
+
+    A hundred textures are made at a time (inside the command line's limit, and little memory or temp space), and an
+    interrupted build goes on where it stopped. A damaged map costs only its own texture: it is dropped from the
+    store, so the next run makes it again."""
+    from PIL import Image
     pack = root / "xiris"
     store = Store(root)
     theirs = {key for key, _ in store.imports}
@@ -1031,85 +1129,118 @@ def write_xiris_pack(root: Path, texconv: Path) -> int:
                             if map_type == "normal" and "s" in row and store.path(key, "normal").is_file()})
     vmat = lambda key: pack / "maps" / key[:2] / f"{key}.vmat"   # noqa: E731
     vhgt = lambda key: pack / "maps" / key[:2] / f"{key}.vhgt"   # noqa: E731
-    recipe = pack / "heights-recipe.txt"
-    old_heights = not recipe.is_file() or recipe.read_text(encoding="utf-8").strip() != XIRIS_HEIGHT_RECIPE
     stale = lambda target, *sources: (  # noqa: E731
         any(source is not None and source.is_file() for source in sources) and
-        (not target.is_file() or (old_heights and target.suffix == ".vhgt") or
+        (not target.is_file() or
          any(source is not None and source.is_file() and target.stat().st_mtime_ns < source.stat().st_mtime_ns
              for source in sources)))
-    with tempfile.TemporaryDirectory(prefix="tf-xiris-") as scratch:
-        # What to encode, by kind: Texture Foundry's own PNGs as they are, a player's resized to one size.
-        todo: dict[str, dict[str, Path]] = {"normal": {}, "rm": {}, "height": {}}
-        for key in keys:
-            normal, height = store.resolved(key, "normal"), store.resolved(key, "height")
-            if key not in theirs:
-                if stale(vmat(key), normal):
-                    todo["normal"][key] = normal
-                if stale(vhgt(key), height):
-                    todo["height"][key] = _xiris_height_png(height, Path(scratch, "detail", height.name))
-                continue
-            rough, metal = (store.imported(key, channel) if (key, channel) in store.imports else None
-                            for channel in ("roughness", "metallic"))
-            remake_vmat = stale(vmat(key), normal, rough, metal) or not vmat(key).is_file()
-            remake_vhgt = height is not None and stale(vhgt(key), height)
-            if not (remake_vmat or remake_vhgt):
-                continue
-            from PIL import Image
-            given = [path for path in (normal, height, rough, metal) if path is not None]
-            if not given:
-                continue   # (only occlusion or emissive, which XIris has no place for yet)
-            sizes = []
-            for path in given:
-                with Image.open(path) as image:
-                    sizes.append(image.size)
-            size = _xiris_size(sizes)
-            own = Path(scratch, "theirs")
-            if remake_vmat:
-                flat = np.zeros((size[1], size[0], 3), np.uint8) + np.array([128, 128, 255], np.uint8)
-                _save_png(np.clip(_sized(normal, size, "RGB"), 0, 255).astype(np.uint8) if normal else flat,
-                          own / "normal" / f"{key}.png")
-                todo["normal"][key] = own / "normal" / f"{key}.png"
-                if rough or metal:
-                    rm = np.zeros((size[1], size[0], 3), np.float32)
-                    rm[..., 0] = _sized(rough, size, "L") if rough else XIRIS_ROUGHNESS
-                    rm[..., 1] = _sized(metal, size, "L") if metal else 0
-                    _save_png(np.clip(rm, 0, 255).astype(np.uint8), own / "rm" / f"{key}.png")
-                    todo["rm"][key] = own / "rm" / f"{key}.png"
-            if remake_vhgt:
-                detail = xiris_height(_sized(height, size) / 65535)
-                _save_png((detail * 65535 + 0.5).astype(np.uint16), own / "height" / f"{key}.png")
-                todo["height"][key] = own / "height" / f"{key}.png"
-        chains: dict[str, dict[str, tuple[int, int, int, bytes]]] = {}
-        for kind, texture_format, fourcc, block_bytes in (("normal", "BC5_UNORM", b"BC5U", 16),
-                                                          ("rm", "BC5_UNORM", b"BC5U", 16),
-                                                          ("height", "BC4_UNORM", b"BC4U", 8)):
-            out = Path(scratch, "dds", kind)   # (each kind's PNGs share their key's name, and so would their DDS)
-            out.mkdir(parents=True)
-            chains[kind] = {}
-            batch_keys = sorted(todo[kind])
-            for start in range(0, len(batch_keys), 100):   # (a hundred files a texconv run, inside the command line's limit)
-                batch = batch_keys[start:start + 100]
-                subprocess.run([str(texconv), "-nologo", "-y", "-f", texture_format, "-o", str(out)] +
-                               [str(todo[kind][key]) for key in batch], check=True, capture_output=True,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                for key in batch:
-                    chains[kind][key] = _mip_chain((out / f"{todo[kind][key].stem}.dds").read_bytes(), fourcc,
-                                                   block_bytes, key)
-        for kind, target_of, magic in (("normal", vmat, b"VMAT"), ("height", vhgt, b"VHGT")):
-            for key, (width, height, levels, chain) in chains[kind].items():
-                body = chain
-                if kind == "normal":
-                    body += (chains["rm"][key][3] if key in chains["rm"] else
-                             bytes([XIRIS_ROUGHNESS, XIRIS_ROUGHNESS] + [0] * 6 + [0] * 8) * (len(chain) // 16))
-                target = target_of(key)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = target.with_name(target.name + ".tmp")
-                temporary.write_bytes(magic + struct.pack("<IIII", 1, width, height, levels) + body)
-                os.replace(temporary, target)
-    present = [int(key, 16) for key in keys if vmat(key).is_file()]
     pack.mkdir(parents=True, exist_ok=True)
-    recipe.write_text(XIRIS_HEIGHT_RECIPE + "\n", encoding="utf-8")
+    recipe = pack / "heights-recipe.txt"
+    if not recipe.is_file() or recipe.read_text(encoding="utf-8").strip() != XIRIS_HEIGHT_RECIPE:
+        # Every older height goes before the recipe is written, so a build stopped later never passes one as current.
+        for path in (pack / "maps").glob("*/*.vhgt"):
+            path.unlink()
+        recipe.write_text(XIRIS_HEIGHT_RECIPE + "\n", encoding="utf-8")
+    for old in Path(tempfile.gettempdir()).glob("tf-xiris-*"):   # left by builds that were stopped
+        try:
+            if time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+
+    def make(group: list[str]) -> set[Path]:
+        damaged: set[Path] = set()
+        with tempfile.TemporaryDirectory(prefix="tf-xiris-", ignore_cleanup_errors=True) as scratch:
+            # What to encode, by kind: Texture Foundry's own PNGs as they are, a player's resized to one size.
+            todo: dict[str, dict[str, Path]] = {"normal": {}, "rm": {}, "height": {}}
+            own = Path(scratch, "theirs")
+            for key in group:
+                normal, height = store.resolved(key, "normal"), store.resolved(key, "height")
+                if key not in theirs:
+                    if stale(vmat(key), normal):
+                        if normal.read_bytes()[-12:] == PNG_END:
+                            todo["normal"][key] = normal
+                        else:   # (texconv encodes a PNG cut short without complaint)
+                            damaged.add(normal)
+                    if stale(vhgt(key), height):
+                        try:
+                            todo["height"][key] = _xiris_height_png(height, Path(scratch, "detail", height.name))
+                        except (OSError, ValueError, SyntaxError):
+                            if not _unreadable(height):
+                                raise
+                            damaged.add(height)
+                    continue
+                rough, metal = (path if (key, channel) in store.imports and path.is_file() else None
+                                for channel in ("roughness", "metallic") for path in [store.imported(key, channel)])
+                remake_vmat = stale(vmat(key), normal, rough, metal) or not vmat(key).is_file()
+                remake_vhgt = height is not None and stale(vhgt(key), height)
+                if not (remake_vmat or remake_vhgt):
+                    continue
+                given = [path for path in (normal, height, rough, metal) if path is not None]
+                if not given:
+                    continue   # (only occlusion or emissive, which XIris has no place for yet)
+                ready: dict[str, Path] = {}
+                try:
+                    sizes = []
+                    for path in given:
+                        with Image.open(path) as image:
+                            sizes.append(image.size)
+                    size = _xiris_size(sizes)
+                    if remake_vmat:
+                        flat = np.zeros((size[1], size[0], 3), np.uint8) + np.array([128, 128, 255], np.uint8)
+                        ready["normal"] = own / "normal" / f"{key}.png"
+                        _save_png(np.clip(_sized(normal, size, "RGB"), 0, 255).astype(np.uint8) if normal else flat,
+                                  ready["normal"], flush=False)
+                        if rough or metal:
+                            rm = np.zeros((size[1], size[0], 3), np.float32)
+                            rm[..., 0] = _sized(rough, size, "L") if rough else XIRIS_ROUGHNESS
+                            rm[..., 1] = _sized(metal, size, "L") if metal else 0
+                            ready["rm"] = own / "rm" / f"{key}.png"
+                            _save_png(np.clip(rm, 0, 255).astype(np.uint8), ready["rm"], flush=False)
+                    if remake_vhgt:
+                        detail = xiris_height(_sized(height, size) / 65535)
+                        ready["height"] = own / "height" / f"{key}.png"
+                        _save_png((detail * 65535 + 0.5).astype(np.uint16), ready["height"], flush=False)
+                except (OSError, ValueError, SyntaxError):
+                    bad = {path for path in given if _unreadable(path)}
+                    if not bad:
+                        raise
+                    damaged |= bad
+                    continue
+                for kind, path in ready.items():
+                    todo[kind][key] = path
+            # (each kind's PNGs share their key's name, and so would their DDS)
+            dds = {kind: _texconv(texconv, texture_format, todo[kind], Path(scratch, "dds", kind))
+                   for kind, texture_format in (("normal", "BC5_UNORM"), ("rm", "BC5_UNORM"), ("height", "BC4_UNORM"))}
+            damaged |= {todo[kind][key] for kind in todo for key in todo[kind].keys() - dds[kind].keys()}
+            for kind, target_of, magic, fourcc, block_bytes in (("normal", vmat, b"VMAT", b"BC5U", 16),
+                                                                ("height", vhgt, b"VHGT", b"BC4U", 8)):
+                for key, path in dds[kind].items():
+                    width, height, levels, body = _mip_chain(path.read_bytes(), fourcc, block_bytes, key)
+                    if kind == "normal":
+                        body += (_mip_chain(dds["rm"][key].read_bytes(), fourcc, block_bytes, key)[3]
+                                 if key in dds["rm"] else
+                                 bytes([XIRIS_ROUGHNESS, XIRIS_ROUGHNESS] + [0] * 6 + [0] * 8) * (len(body) // 16))
+                    target = target_of(key)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = target.with_name(target.name + ".tmp")
+                    temporary.write_bytes(magic + struct.pack("<IIII", 1, width, height, levels) + body)
+                    os.replace(temporary, target)
+        return damaged
+
+    damaged: set[Path] = set()
+    # (a few groups at once: texconv and the PNG work each leave most of the processor idle)
+    with ThreadPoolExecutor(max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
+        groups = [keys[start:start + 100] for start in range(0, len(keys), 100)]
+        for done, found in enumerate(pool.map(make, groups), start=1):
+            damaged |= found
+            event(f"Normal maps: preparing maps for XIris, {min(done * 100, len(keys)):,} of {len(keys):,}",
+                  phase="normal-maps", current=done, total=len(groups))
+    if damaged:
+        store.forget(damaged)
+        event(f"Normal maps: {len(damaged):,} damaged maps were removed and will be made again.",
+              phase="normal-maps")
+    present = [int(key, 16) for key in keys if vmat(key).is_file()]
     (pack / "pack.ini").write_text(XIRIS_PACK_INI, encoding="utf-8")
     index = pack / "index.bin"
     temporary = index.with_name("index.bin.tmp")
@@ -1157,15 +1288,24 @@ def prune(sources: list[dict], root: Path, *, views_root: Path | None = None, te
     return {"removed": removed, "freed_bytes": freed}
 
 
-def status(root: Path) -> dict:
-    """What the store holds: maps per type, those made with an older recipe, and the bytes on disk."""
+def status(root: Path, sources: list[dict]) -> dict:
+    """What the store holds: maps per type, the bytes on disk, and how many maps an update (make_normal_maps
+    remake_older) would make again: those of an older recipe that a current source uses, without the ones a player's
+    map stands in for and the ones already found too large for this card."""
     store = Store(root)
+    used = set()
+    for source in sources:
+        try:
+            used.update(texture[2] for texture in store.dats.get(source_identity(source), {}).get("textures", ()))
+        except OSError:
+            continue
     made = {map_type: 0 for map_type in MAP_TYPES}
     older = 0
     for (key, map_type), row in store.maps.items():
         if "s" in row:
             made[map_type] += 1
-            older += row.get("recipe") != MAP_TYPES[map_type]
+            older += (key in used and MAP_TYPES[map_type] not in (row.get("recipe"), row.get("too_large_for"))
+                      and (key, map_type) not in store.imports)
     size = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
     return {"maps": made, "older": older, "bytes": size}
 

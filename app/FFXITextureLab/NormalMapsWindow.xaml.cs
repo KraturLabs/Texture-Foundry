@@ -26,6 +26,40 @@ public partial class NormalMapsWindow : Window
 
     private async Task RefreshAsync()
     {
+        try
+        {
+            ShowSettings();
+            await RefreshStorageAsync();
+        }
+        catch (Exception error)
+        {
+            ActionText.Text = $"The settings could not be read. {LibraryDatabaseErrors.FriendlyMessage(error)}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    /// <summary>Saves a change; a busy library shows a message and the settings as they still are.</summary>
+    private bool TrySave(Action save)
+    {
+        try
+        {
+            save();
+            return true;
+        }
+        catch (Exception error)
+        {
+            FoundryMessageWindow.ShowMessage(this, "That change was not saved",
+                LibraryDatabaseErrors.FriendlyMessage(error), FoundryMessageKind.Error);
+            _ = RefreshAsync();
+            return false;
+        }
+    }
+
+    private void ShowSettings()
+    {
         _loading = true;
         OverlaysCheckBox.IsChecked = Library.NormalMapsIncludeOverlays;
         OriginalsCheckBox.IsChecked = Library.NormalMapsIncludeOriginals;
@@ -58,7 +92,6 @@ public partial class NormalMapsWindow : Window
         {
             XirisPanel.Children.Add(Note("XIris was not detected. Please select your XIris installation folder."));
         }
-        await RefreshStorageAsync();
     }
 
     private async Task RefreshStorageAsync()
@@ -72,8 +105,7 @@ public partial class NormalMapsWindow : Window
         try
         {
             var status = await _owner.NormalMapWorker.NormalMapStatusAsync(
-                Library.NormalMapRoot,
-                Path.Combine(Library.Root, "runtime", "controls", $"normal-map-status-{Guid.NewGuid():N}.json"));
+                await _owner.NormalMapJobAsync(CancellationToken.None), _owner.NormalMapJobPath());
             var normals = status.Maps.GetValueOrDefault("normal");
             var heights = status.Maps.GetValueOrDefault("height");
             StorageText.Text = normals + heights == 0
@@ -127,12 +159,25 @@ public partial class NormalMapsWindow : Window
     private void SourceOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        Library.NormalMapsIncludeOverlays = OverlaysCheckBox.IsChecked == true;
-        Library.NormalMapsIncludeOriginals = OriginalsCheckBox.IsChecked == true;
-        SourcesChanged();
+        if (TrySave(() =>
+            {
+                Library.NormalMapsIncludeOverlays = OverlaysCheckBox.IsChecked == true;
+                Library.NormalMapsIncludeOriginals = OriginalsCheckBox.IsChecked == true;
+            }))
+        {
+            SourcesChanged();
+        }
     }
 
-    private void AddFolderButton_Click(object sender, RoutedEventArgs e)
+    private static bool HasGameFiles(string folder) =>
+        Directory.EnumerateFiles(folder, "*.DAT", new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        }).Any();
+
+    private async void AddFolderButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFolderDialog { Title = "Select a folder of FFXI game files or your own maps (it should contain ROM folders)" };
         if (dialog.ShowDialog(this) != true) return;
@@ -144,16 +189,38 @@ public partial class NormalMapsWindow : Window
                 "the maps you want to change to a folder of your own, edit them there, and add that folder.");
             return;
         }
-        if (!Directory.EnumerateFiles(folder, "*.DAT", SearchOption.AllDirectories).Any() &&
-            !FederatedLibrary.HasMapPictures(folder))
+        bool usable;
+        IsEnabled = false;
+        ActionText.Text = "Looking for game files and maps in that folder…";
+        try
+        {
+            usable = await Task.Run(() => HasGameFiles(folder) || FederatedLibrary.HasMapPictures(folder));
+        }
+        catch (Exception error)
+        {
+            FoundryMessageWindow.ShowMessage(this, "That folder could not be read", error.Message, FoundryMessageKind.Error);
+            return;
+        }
+        finally
+        {
+            IsEnabled = true;
+            ActionText.Text = "";
+        }
+        if (!usable)
         {
             FoundryMessageWindow.ShowMessage(this, "No game files or maps there",
                 "That folder has no .DAT files and no PNG, TGA or TIFF maps. Select a folder that follows the game's ROM directory structure, such as an XIPivot pack.");
             return;
         }
-        if (!Library.NormalMapFolders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+        if (!TrySave(() =>
+            {
+                if (!Library.NormalMapFolders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+                {
+                    Library.NormalMapFolders = [.. Library.NormalMapFolders, folder];
+                }
+            }))
         {
-            Library.NormalMapFolders = [.. Library.NormalMapFolders, folder];
+            return;
         }
         SourcesChanged();
         _ = RefreshAsync();
@@ -161,8 +228,11 @@ public partial class NormalMapsWindow : Window
 
     private void RemoveFolder(string folder)
     {
-        Library.NormalMapFolders = Library.NormalMapFolders
-            .Where(item => !item.Equals(folder, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (!TrySave(() => Library.NormalMapFolders = Library.NormalMapFolders
+                .Where(item => !item.Equals(folder, StringComparison.OrdinalIgnoreCase)).ToArray()))
+        {
+            return;
+        }
         SourcesChanged();
         _ = RefreshAsync();
     }
@@ -170,8 +240,10 @@ public partial class NormalMapsWindow : Window
     private void ColorsOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        Library.NormalMapsSaveColors = ColorsCheckBox.IsChecked == true;
-        ActionText.Text = Library.NormalMapsSaveColors
+        if (!TrySave(() => Library.NormalMapsSaveColors = ColorsCheckBox.IsChecked == true)) return;
+        ActionText.Text = _owner.EnhancementRunning
+            ? "Saved. It takes effect when Enhance ends."
+            : Library.NormalMapsSaveColors
             ? $"Saved. The colour pictures appear in the {FederatedLibrary.NormalMapViewFolderName} folder as color.png."
             : "Saved. The colour pictures are being deleted.";
         _ = RestartNormalMapsAsync();
@@ -179,7 +251,9 @@ public partial class NormalMapsWindow : Window
 
     private void SourcesChanged()
     {
-        ActionText.Text = Library.NormalMapsEnabled
+        ActionText.Text = _owner.EnhancementRunning
+            ? "Saved. It takes effect when Enhance ends."
+            : Library.NormalMapsEnabled
             ? "Saved. Normal maps are being updated."
             : "Saved. Your own maps are taken in now; turn on Make normal maps on the Enhance page to generate the rest.";
         _ = RestartNormalMapsAsync();
@@ -189,6 +263,8 @@ public partial class NormalMapsWindow : Window
     {
         await _owner.StopNormalMapsAsync();
         _owner.StartNormalMaps(remakeOlder);
+        await _owner.NormalMapRun;
+        if (IsVisible) await RefreshStorageAsync();   // (so an update that is done no longer offers itself)
     }
 
     private async Task XirisActionAsync(XirisInstall install)
@@ -218,9 +294,11 @@ public partial class NormalMapsWindow : Window
             }
             if (await _owner.SetUpXirisAsync(install, replace))
             {
-                Library.XirisDeclined = Library.XirisDeclined
-                    .Where(item => !item.Equals(install.Folder, StringComparison.OrdinalIgnoreCase)).ToArray();
-                ActionText.Text = Library.NormalMapsEnabled
+                TrySave(() => Library.XirisDeclined = Library.XirisDeclined
+                    .Where(item => !item.Equals(install.Folder, StringComparison.OrdinalIgnoreCase)).ToArray());
+                ActionText.Text = _owner.EnhancementRunning
+                    ? "XIris is connected. Its maps are prepared when Enhance ends."
+                    : Library.NormalMapsEnabled
                     ? "XIris is connected. When the Enhance page says the normal maps are done, start the game to see them."
                     : "XIris is connected. Turn on Make normal maps on the Enhance page to generate maps for it.";
                 _ = RestartNormalMapsAsync();
@@ -239,10 +317,13 @@ public partial class NormalMapsWindow : Window
                 "Select the folder that contains XIris's d3d8.dll.");
             return;
         }
-        if (!Library.XirisFolders.Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase))
+        TrySave(() =>
         {
-            Library.XirisFolders = [.. Library.XirisFolders, dialog.FolderName];
-        }
+            if (!Library.XirisFolders.Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase))
+            {
+                Library.XirisFolders = [.. Library.XirisFolders, dialog.FolderName];
+            }
+        });
         _ = RefreshAsync();
     }
 
@@ -253,12 +334,23 @@ public partial class NormalMapsWindow : Window
             ActionText.Text = "Turn on Make normal maps on the Enhance page first.";
             return;
         }
-        ActionText.Text = "Updating the older maps. Progress shows on the Enhance page.";
+        ActionText.Text = _owner.EnhancementRunning
+            ? "The older maps are updated when Enhance ends."
+            : "Updating the older maps. Progress shows on the Enhance page.";
         _ = RestartNormalMapsAsync(remakeOlder: true);
+    }
+
+    /// <summary>Enhance starts a normal-map run when it ends, which must not meet maps being deleted.</summary>
+    private bool WaitForEnhance()
+    {
+        if (!_owner.EnhancementRunning) return false;
+        ActionText.Text = "Enhance is running. Try again when it ends.";
+        return true;
     }
 
     private async void RemoveUnusedButton_Click(object sender, RoutedEventArgs e)
     {
+        if (WaitForEnhance()) return;
         if (!FoundryMessageWindow.Confirm(this, "Remove unused maps?",
                 "This deletes the maps of textures that none of your packs, games or folders use any more. " +
                 "They'd be made again if those textures come back.",
@@ -288,6 +380,7 @@ public partial class NormalMapsWindow : Window
 
     private async void DeleteAllButton_Click(object sender, RoutedEventArgs e)
     {
+        if (WaitForEnhance()) return;
         if (!FoundryMessageWindow.Confirm(this, "Delete all normal maps?",
                 $"This deletes every map and colour picture Texture Foundry made or copied, and the {FederatedLibrary.NormalMapViewFolderName} " +
                 "folder. Your own map folders are not touched. XIris installs using the maps go back to what they had " +

@@ -323,6 +323,7 @@ public sealed partial class FederatedLibrary : IDisposable
             _connection.Dispose();
             throw;
         }
+        FinishInterruptedReset();
     }
 
     public string Root { get; }
@@ -558,7 +559,7 @@ public sealed partial class FederatedLibrary : IDisposable
     public LocationRemovalSummary RemoveLocation(string locationId)
     {
         var started = DateTimeOffset.UtcNow;
-        return ExecuteSerializedWrite(() =>
+        var summary = ExecuteSerializedWrite(() =>
         {
             using var transaction = _connection.BeginTransaction();
             try
@@ -601,6 +602,28 @@ public sealed partial class FederatedLibrary : IDisposable
                 throw;
             }
         });
+        DeleteLocationPacks(locationId);
+        return summary;
+    }
+
+    /// <summary>The removed game's packs, which are only links to saved textures. Its launchers are detached.</summary>
+    private void DeleteLocationPacks(string locationId)
+    {
+        var generations = Path.Combine(ViewRoot, "generations", locationId);
+        try
+        {
+            RemoveFriendlyPackLinks(CollectFriendlyPackLinks()
+                .Where(link => IsPathInside(link.Target, generations)).ToArray());
+            foreach (var folder in new[] { generations, Path.Combine(ViewRoot, "locations", locationId) })
+            {
+                if (Directory.Exists(folder)) TryDeleteDirectory(new DirectoryInfo(folder));
+            }
+            if (Directory.Exists(Path.Combine(ViewRoot, "generations"))) ForgetDeletedGenerations();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // The game is removed; what is left takes little space and loads nowhere.
+        }
     }
 
     private int CountRows(SqliteTransaction transaction, string table, string column, string value)
@@ -707,41 +730,8 @@ public sealed partial class FederatedLibrary : IDisposable
 
     public async Task<LibraryObject> PutObjectAsync(string sourcePath, CancellationToken cancellationToken = default)
     {
-        var source = Path.GetFullPath(sourcePath);
-        var sha = await Task.Run(() => FileHash.Sha256(source), cancellationToken);
-        var destination = Path.Combine(ObjectRoot, sha[..2], sha);
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        if (!File.Exists(destination))
-        {
-            var temporary = destination + $".{Guid.NewGuid():N}.tmp";
-            await using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read,
-                             1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                             1024 * 1024, FileOptions.Asynchronous | FileOptions.WriteThrough))
-            {
-                await input.CopyToAsync(output, cancellationToken);
-                await output.FlushAsync(cancellationToken);
-            }
-            var copiedSha = await Task.Run(() => FileHash.Sha256(temporary));
-            if (!copiedSha.Equals(sha, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(temporary);
-                throw new InvalidDataException("The content-addressed object changed while it was copied.");
-            }
-            try
-            {
-                File.Move(temporary, destination);
-                // The bytes were just hashed and matched, so record that here rather than making the
-                // next pack build read the whole object again to learn the same thing.
-                var stored = new FileInfo(destination);
-                RecordVerifiedObjects([(sha, stored.Length, stored.LastWriteTimeUtc.Ticks)]);
-            }
-            catch (IOException) when (File.Exists(destination))
-            {
-                File.Delete(temporary);
-            }
-        }
-        return new LibraryObject(sha, new FileInfo(destination).Length, destination);
+        var sha = await Task.Run(() => FileHash.Sha256(Path.GetFullPath(sourcePath)), cancellationToken);
+        return (await PutObjectAsync(sourcePath, sha, cancellationToken)).Object;
     }
 
     /// <summary>
@@ -769,6 +759,7 @@ public sealed partial class FederatedLibrary : IDisposable
             return existing;
         }
 
+        var damaged = File.Exists(destination);
         var temporary = destination + $".{Guid.NewGuid():N}.tmp";
         var published = false;
         try
@@ -806,7 +797,19 @@ public sealed partial class FederatedLibrary : IDisposable
 
             try
             {
-                File.Move(temporary, destination);
+                if (damaged)
+                {
+                    // Packs hold the damaged file under their own name. Without these rows they no longer match
+                    // their textures, so the next synchronization builds them again with the good file.
+                    ExecuteSerializedWrite(() =>
+                    {
+                        using var command = _connection.CreateCommand();
+                        command.CommandText = "DELETE FROM pack_membership WHERE object_sha256=$sha;";
+                        command.Parameters.AddWithValue("$sha", expected);
+                        command.ExecuteNonQuery();
+                    });
+                }
+                File.Move(temporary, destination, overwrite: damaged);
                 published = true;
                 var stored = new FileInfo(destination);
                 if (stored.Length != copiedBytes)
@@ -853,8 +856,7 @@ public sealed partial class FederatedLibrary : IDisposable
         }
 
         var info = new FileInfo(destination);
-        var known = ReadVerifiedObjects();
-        if (known.TryGetValue(expected, out var stamp) &&
+        if (ReadVerifiedObject(expected) is { } stamp &&
             stamp.Bytes == info.Length && stamp.Mtime == info.LastWriteTimeUtc.Ticks)
         {
             return new VerifiedLibraryObject(
@@ -865,7 +867,7 @@ public sealed partial class FederatedLibrary : IDisposable
         var actual = await Task.Run(() => FileHash.Sha256(destination), cancellationToken);
         if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidDataException("The existing CAS object does not match the authoritative hash.");
+            return null; // Damaged: the caller replaces it.
         }
 
         info.Refresh();
@@ -873,6 +875,15 @@ public sealed partial class FederatedLibrary : IDisposable
         return new VerifiedLibraryObject(
             new LibraryObject(expected, info.Length, destination),
             new LibraryObjectVerification(false, true, info.Length, info.LastWriteTimeUtc.Ticks));
+    }
+
+    private (long Bytes, long Mtime)? ReadVerifiedObject(string sha)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "SELECT byte_count,mtime_utc_ticks FROM verified_objects WHERE object_sha256=$sha;";
+        command.Parameters.AddWithValue("$sha", sha);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? (reader.GetInt64(0), reader.GetInt64(1)) : null;
     }
 
     private static bool IsHexSha256(string value)
@@ -1142,6 +1153,9 @@ public sealed partial class FederatedLibrary : IDisposable
               generation_id TEXT NOT NULL REFERENCES pack_generations(id), view_name TEXT NOT NULL,
               location_id TEXT NULL, relative_path TEXT NOT NULL COLLATE NOCASE, object_sha256 TEXT NOT NULL,
               PRIMARY KEY(generation_id, view_name, relative_path));
+            CREATE INDEX IF NOT EXISTS ix_pack_membership_object ON pack_membership(object_sha256);
+            CREATE INDEX IF NOT EXISTS ix_preferred_built_variants_variant ON preferred_built_variants(variant_key);
+            CREATE INDEX IF NOT EXISTS ix_active_built_recipes_variant ON active_built_recipes(variant_key);
             CREATE TABLE IF NOT EXISTS verified_objects(
               object_sha256 TEXT PRIMARY KEY, byte_count INTEGER NOT NULL,
               mtime_utc_ticks INTEGER NOT NULL, verified_at_utc TEXT NOT NULL);
@@ -1175,42 +1189,6 @@ public sealed partial class FederatedLibrary : IDisposable
         command.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=$name;";
         command.Parameters.AddWithValue("$name", tableName);
         return command.ExecuteScalar() is not null;
-    }
-
-    private bool ColumnExists(string tableName, string columnName)
-    {
-        using var command = _connection.CreateCommand();
-        command.CommandText = $"PRAGMA table_info({tableName});";
-        using var reader = command.ExecuteReader();
-        while (reader.Read())
-        {
-            if (reader.GetString(1).Equals(columnName, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void ImportLegacyAshitaConnections()
-    {
-        foreach (var location in Locations())
-        {
-            if (!XipivotInstaller.TryLocatePivotIni(location.GameRoot, out var pivotIni))
-            {
-                continue;
-            }
-            var pivotDirectory = Directory.GetParent(pivotIni);
-            var configDirectory = pivotDirectory?.Parent;
-            var launcherRoot = configDirectory?.Parent?.FullName;
-            if (launcherRoot is null || !File.Exists(Path.Combine(launcherRoot, "Ashita.dll")) ||
-                !File.Exists(Path.Combine(launcherRoot, "Ashita-cli.exe")))
-            {
-                continue;
-            }
-            var relative = Path.GetRelativePath(launcherRoot, pivotIni);
-            AddLauncherConnection(location.Id, LauncherKind.Ashita, launcherRoot, relative);
-        }
     }
 
     private void Execute(string sql)

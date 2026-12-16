@@ -34,10 +34,21 @@ public sealed class ProcessingEngineSettings
         _ => throw new InvalidDataException("Unknown processing engine in inference settings.")
     };
 
-    private JsonObject Read() => File.Exists(SettingsPath)
-        ? JsonNode.Parse(File.ReadAllText(SettingsPath)) as JsonObject
-            ?? throw new InvalidDataException("Invalid inference settings.")
-        : new JsonObject();
+    /// <summary>A damaged file (for example after a power cut) is set aside as .broken and the defaults are used.
+    /// A file that is only locked still reports that.</summary>
+    private JsonObject Read()
+    {
+        if (!File.Exists(SettingsPath)) return new JsonObject();
+        var text = File.ReadAllText(SettingsPath);
+        try
+        {
+            if (JsonNode.Parse(text) is JsonObject settings) return settings;
+        }
+        catch (JsonException) { }
+        try { File.Move(SettingsPath, SettingsPath + ".broken", overwrite: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return new JsonObject();
+    }
 
     /// <summary>The persistent Enhance model assignment, stored beside any developer selection.
     /// It is read fresh on every call so Models always reflects the stored recipes.</summary>

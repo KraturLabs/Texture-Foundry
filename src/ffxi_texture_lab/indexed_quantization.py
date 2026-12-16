@@ -44,18 +44,24 @@ def _select_indices(
 
     result = np.empty(len(pixels), dtype=np.uint8)
     palette_i32 = palette.astype(np.int32)
+    if mode == "balanced":
+        # Equal aggregate influence for RGB and alpha: three RGB channel errors plus three times the stored-alpha
+        # error. Expanded, without the pixel's own square (the same for every entry); every value stays under 2^24,
+        # so float32 is exact and ties go to the first entry.
+        weights = np.array([1, 1, 1, 3], dtype=np.int32)
+        linear = (-2 * palette_i32 * weights).T.astype(np.float32)
+        constant = (palette_i32**2 * weights).sum(axis=1).astype(np.float32)
+        for start in range(0, len(pixels), chunk_pixels):
+            candidates = pixels[start:start + chunk_pixels].astype(np.float32)
+            result[start:start + chunk_pixels] = np.argmin(candidates @ linear + constant, axis=1)
+        return result
     for start in range(0, len(pixels), chunk_pixels):
         end = min(len(pixels), start + chunk_pixels)
         candidates = pixels[start:end].astype(np.int32)
         delta = candidates[:, None, :] - palette_i32[None, :, :]
         rgb_squared = np.sum(delta[:, :, :3] ** 2, axis=2)
         alpha_absolute = np.abs(delta[:, :, 3])
-        alpha_squared = delta[:, :, 3] ** 2
-        if mode == "balanced":
-            # Equal aggregate influence for RGB and alpha: three RGB channel
-            # errors plus three times the stored-alpha error.
-            score = rgb_squared + 3 * alpha_squared
-        elif mode == "alpha-priority":
+        if mode == "alpha-priority":
             minimum_alpha = np.min(alpha_absolute, axis=1, keepdims=True)
             score = np.where(alpha_absolute == minimum_alpha, rgb_squared, np.iinfo(np.int32).max)
         else:

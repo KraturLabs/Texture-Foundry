@@ -129,7 +129,16 @@ public static class FederatedLibraryRelocation
         var rewritten = 0;
         foreach (var pointer in pointers.Where(File.Exists))
         {
-            if (JsonNode.Parse(File.ReadAllText(pointer)) is not JsonObject document ||
+            JsonNode? parsed;
+            try
+            {
+                parsed = JsonNode.Parse(File.ReadAllText(pointer));
+            }
+            catch (JsonException)
+            {
+                continue; // Damaged: the pack is built again.
+            }
+            if (parsed is not JsonObject document ||
                 document["generationRoot"]?.GetValue<string>() is not { } generationRoot ||
                 !TryReplacePrefix(generationRoot, oldRoot, newRoot, out var replacement))
             {

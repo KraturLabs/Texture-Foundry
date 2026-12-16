@@ -69,11 +69,35 @@ public partial class LibraryWindow
         PacksNav.IsEnabled = _startupState != StartupState.Loading && _enhancementCancellation is null && !_packOperationRunning;
     }
 
+    /// <summary>While a pack is activated or texture sets are deleted, nothing that reads or makes textures may start.</summary>
+    private void SetPackOperation(bool running)
+    {
+        _packOperationRunning = running;
+        RefreshPacksAvailability();
+        RefreshModelsAvailability();
+        RefreshPackActionAvailability();
+        RefreshDeleteTextureSetsAvailability();
+        SetInstallationWork(_installationWorkRunning);
+    }
+
     private async void PacksNav_Click(object sender, RoutedEventArgs e)
     {
         if (_enhancementCancellation is not null || _packOperationRunning) return;
         ShowPage(PacksPage, PacksNav);
-        if (!_packsLoaded) await ReloadPacksAsync();
+        if (!_packsLoaded) await ShowPacksAsync();
+    }
+
+    private async Task ShowPacksAsync()
+    {
+        try
+        {
+            await ReloadPacksAsync();
+        }
+        catch (Exception error) when (!_isClosing)
+        {
+            RecordNonFatalError("packs", error);
+            SetPacksActivity($"Packs could not be read. {LibraryDatabaseErrors.FriendlyMessage(error)}", danger: true);
+        }
     }
 
     /// <summary>Grouping runs off the UI thread, and only when Packs is opened or a Packs/Sets
@@ -110,7 +134,7 @@ public partial class LibraryWindow
     private void InvalidatePacks()
     {
         _packsLoaded = false;
-        if (PacksPage.IsVisible) _ = ReloadPacksAsync();
+        if (PacksPage.IsVisible) _ = ShowPacksAsync();
     }
 
     private void RenderPacks()
@@ -228,26 +252,36 @@ public partial class LibraryWindow
         if (SelectedPack is not { IsActive: false } row || PacksBusy("activating a pack")) return;
         try
         {
-            _packOperationRunning = true;
-            RefreshPacksAvailability();
-            RefreshPackActionAvailability();
+            SetPackOperation(true);
             // A Packs-page choice is explicit: later Enhance runs stop replacing the active pack.
             _library.ActivateTexturePack(row.Id, explicitChoice: true);
             await ReloadPacksAsync();
             SetPacksActivity($"Activating {row.Name}\u2026");
-            await SynchronizeEnabledLocationsAsync(showErrors: true);
-            SetPacksActivity($"{row.Name} is now used in game.");
+            var synchronized = await SynchronizeEnabledLocationsAsync(showErrors: true);
+            var outcome = synchronized
+                ? ResolveEnhancementCompletionPresentation()
+                : EnhancementCompletionPresentation.ConnectionNeedsAttention;
+            SetPacksActivity(outcome switch
+            {
+                EnhancementCompletionPresentation.Active => $"{row.Name} is now used in game.",
+                EnhancementCompletionPresentation.SavedReadyToConnect =>
+                    $"{row.Name} is the active pack. Connect a launcher with XIPivot in Libraries to use it in game.",
+                EnhancementCompletionPresentation.ConnectionNeedsAttention =>
+                    $"{row.Name} is the active pack, but a game connection needs attention. Open Libraries to see which one.",
+                _ => $"{row.Name} is the active pack, but no enabled game has textures from it yet.",
+            }, danger: outcome == EnhancementCompletionPresentation.ConnectionNeedsAttention);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            SetPacksActivity(error.Message, danger: true);
+            SetPacksActivity(LibraryDatabaseErrors.FriendlyMessage(error), danger: true);
         }
         finally
         {
-            _packOperationRunning = false;
-            RefreshPacksAvailability();
-            RefreshPackActionAvailability();
-            if (!_isClosing) RefreshEnhance();
+            if (!_isClosing)
+            {
+                SetPackOperation(false);
+                RefreshEnhance();
+            }
         }
     }
 
@@ -289,9 +323,9 @@ public partial class LibraryWindow
             await ReloadPacksAsync();
             SetPacksActivity($"Renamed to {name}.");
         }
-        catch (Exception error) when (error is ArgumentException or KeyNotFoundException or InvalidOperationException)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
-            SetPacksActivity(error.Message, danger: true);
+            SetPacksActivity(LibraryDatabaseErrors.FriendlyMessage(error), danger: true);
         }
         RefreshPackActionAvailability();
     }
@@ -311,9 +345,9 @@ public partial class LibraryWindow
             await ReloadPacksAsync();
             SetPacksActivity($"Deleted {row.Name}. Its texture sets remain available.");
         }
-        catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
-            SetPacksActivity(error.Message, danger: true);
+            SetPacksActivity(LibraryDatabaseErrors.FriendlyMessage(error), danger: true);
         }
     }
 
@@ -352,10 +386,10 @@ public partial class LibraryWindow
             CreatePackStatusText.Foreground = (Brush)FindResource("MutedTextBrush");
             CreatePackStatusText.Text = $"Created {pack.Name}. Select it in Your Packs and choose Activate when you want it in game.";
         }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
             CreatePackStatusText.Foreground = (Brush)FindResource("DangerBrush");
-            CreatePackStatusText.Text = error.Message;
+            CreatePackStatusText.Text = LibraryDatabaseErrors.FriendlyMessage(error);
         }
     }
 
@@ -380,9 +414,9 @@ public partial class LibraryWindow
         {
             plan = _library.PlanTextureSetDeletion(selected);
         }
-        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        catch (Exception error)
         {
-            SetTextureSetsStatus(error.Message, danger: true);
+            SetTextureSetsStatus(LibraryDatabaseErrors.FriendlyMessage(error), danger: true);
             return;
         }
         if (plan.BlockedByActivePack)
@@ -400,9 +434,7 @@ public partial class LibraryWindow
         if (!FoundryMessageWindow.Confirm(this, title, message, "Delete")) return;
         try
         {
-            _packOperationRunning = true;
-            RefreshPacksAvailability();
-            RefreshDeleteTextureSetsAvailability();
+            SetPackOperation(true);
             SetTextureSetsStatus("Deleting…");
             var libraryRoot = _library.Root;
             var summary = await Task.Run(() =>
@@ -419,15 +451,12 @@ public partial class LibraryWindow
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            SetTextureSetsStatus(error.Message, danger: true);
-            await ReloadPacksAsync();
+            SetTextureSetsStatus(LibraryDatabaseErrors.FriendlyMessage(error), danger: true);
+            await ShowPacksAsync();
         }
         finally
         {
-            _packOperationRunning = false;
-            RefreshPacksAvailability();
-            RefreshPackActionAvailability();
-            RefreshDeleteTextureSetsAvailability();
+            if (!_isClosing) SetPackOperation(false);
         }
     }
 

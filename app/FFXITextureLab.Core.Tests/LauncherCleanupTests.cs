@@ -36,7 +36,7 @@ public sealed class LauncherCleanupTests : IDisposable
 
         using var locked = new FileStream(
             lockedAshitaRoot.ConfigurationPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        var error = Assert.Throws<InvalidOperationException>(() => CreateService().PreflightLauncherDetach(viewRoot,
+        var error = Assert.Throws<LauncherCleanupBlockedException>(() => CreateService().PreflightLauncherDetach(viewRoot,
         [
             Request(missingFolder),
             Request(missingXipivot),
@@ -45,7 +45,8 @@ public sealed class LauncherCleanupTests : IDisposable
             Request(lockedAshita),
         ]));
 
-        Assert.Contains("Missing folder · Ashita", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Missing folder", error.Message, StringComparison.Ordinal);
+        Assert.True(error.CanForget);
         Assert.Contains("Missing XIPivot · Ashita", error.Message, StringComparison.Ordinal);
         Assert.Contains("Invalid Ashita · Ashita", error.Message, StringComparison.Ordinal);
         Assert.Contains("Malformed Windower · Windower", error.Message, StringComparison.Ordinal);
@@ -77,7 +78,7 @@ public sealed class LauncherCleanupTests : IDisposable
         var configurationBefore = File.ReadAllBytes(ashita.ConfigurationPath);
         var friendlyLink = Path.Combine(ashita.OverlayRoot, "Texture Foundry - Multi game");
 
-        var error = Assert.Throws<InvalidOperationException>(() => service.PreflightLauncherDetach(
+        var error = Assert.Throws<LauncherCleanupBlockedException>(() => service.PreflightLauncherDetach(
             library.ViewRoot,
             library.LauncherConnections(location.Id)
                 .Select(connection => new LauncherDetachRequest(
@@ -98,7 +99,7 @@ public sealed class LauncherCleanupTests : IDisposable
         {
             File.Delete(Path.Combine(connection.LauncherRoot, "polplugins", "pivot.dll"));
 
-            Assert.Throws<InvalidOperationException>(() =>
+            Assert.Throws<LauncherCleanupBlockedException>(() =>
             {
                 var plan = CreateService().PreflightLauncherDetach(library.ViewRoot,
                     [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]);
@@ -118,7 +119,7 @@ public sealed class LauncherCleanupTests : IDisposable
         {
             File.Delete(Path.Combine(connection.LauncherRoot, "polplugins", "pivot.dll"));
 
-            Assert.Throws<InvalidOperationException>(() =>
+            Assert.Throws<LauncherCleanupBlockedException>(() =>
             {
                 var plan = CreateService().PreflightLauncherDetach(library.ViewRoot,
                     [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]);
@@ -140,7 +141,7 @@ public sealed class LauncherCleanupTests : IDisposable
             File.WriteAllText(Path.Combine(connection.LauncherRoot, "config", "pivot", "pivot.ini"),
                 "[settings]\n[overlays]\n");
 
-            Assert.Throws<InvalidOperationException>(() =>
+            Assert.Throws<LauncherCleanupBlockedException>(() =>
             {
                 var plan = CreateService().PreflightLauncherDetach(library.ViewRoot,
                     [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]);
@@ -231,7 +232,7 @@ public sealed class LauncherCleanupTests : IDisposable
             junctions.Create(link, foreignTarget);
             var configurationBefore = File.ReadAllBytes(endpoint.ConfigurationPath);
 
-            var error = Assert.Throws<InvalidOperationException>(() => CreateService(junctions)
+            var error = Assert.Throws<LauncherCleanupBlockedException>(() => CreateService(junctions)
                 .PreflightLauncherDetach(library.ViewRoot,
                     [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]));
 
@@ -241,6 +242,90 @@ public sealed class LauncherCleanupTests : IDisposable
             Assert.Equal("foreign", File.ReadAllText(sentinel));
             Assert.Single(library.LauncherConnections(location.Id));
             junctions.RemoveLeaf(link, foreignTarget);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherFoundrysLinkIsReplacedOnlyOnRequest(bool otherFolderDeleted)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var (library, location, connection, endpoint) = CreateStoredConnection("second");
+        using (library)
+        {
+            var otherRoot = Path.Combine(_root, "other-foundry");
+            var other = CreateGeneration(Path.Combine(otherRoot, "views"), location);
+            var service = CreateService();
+            void AttachOther() => service.Attach(location.Id, location.DisplayName, location.GameRoot, other, endpoint,
+                replaceOtherFoundry: true);
+            AttachOther();
+            if (otherFolderDeleted)
+            {
+                Directory.Delete(otherRoot, recursive: true);
+            }
+            var mine = CreateGeneration(library.ViewRoot, location);
+            var request = new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection);
+            var configurationBefore = File.ReadAllBytes(endpoint.ConfigurationPath);
+
+            Assert.Throws<OtherTextureFoundryLinkException>(() => service.Attach(
+                location.Id, location.DisplayName, location.GameRoot, mine, endpoint));
+            Assert.Throws<LauncherCleanupBlockedException>(() =>
+                service.PreflightLauncherDetach(library.ViewRoot, [request]));
+            Assert.Equal(0, service.DetachLocation(
+                location.Id, location.DisplayName, location.GameRoot, library.ViewRoot, endpoint));
+            var left = service.PreflightLauncherDetach(library.ViewRoot, [request], skipOtherFoundry: true);
+            Assert.Equal(0, service.DetachLauncherConnections(left));
+            Assert.Single(Directory.EnumerateFileSystemEntries(endpoint.OverlayRoot));
+            Assert.Equal(configurationBefore, File.ReadAllBytes(endpoint.ConfigurationPath));
+
+            var plan = service.PreflightLauncherDetach(library.ViewRoot, [request], replaceOtherFoundry: true);
+            Assert.Equal(1, service.DetachLauncherConnections(plan));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(endpoint.OverlayRoot));
+            Assert.False(service.HasManagedAttachment(location.Id, location.DisplayName, endpoint));
+
+            if (otherFolderDeleted)
+            {
+                return;
+            }
+            AttachOther();
+            service.Attach(location.Id, location.DisplayName, location.GameRoot, mine, endpoint, replaceOtherFoundry: true);
+            Assert.True(service.IsAttachedToGeneration(location.Id, location.DisplayName, mine, endpoint));
+            Assert.True(File.Exists(Path.Combine(other, $"Texture Lab - {location.DisplayName}", "sentinel.txt")));
+            service.DetachLocation(location.Id, location.DisplayName, location.GameRoot, library.ViewRoot, endpoint);
+        }
+    }
+
+    [Fact]
+    public void StorageReachedThroughALinkAttachesAndDetaches()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var (library, location, connection, endpoint) = CreateStoredConnection("behind");
+        using (library)
+        {
+            var real = Path.Combine(_root, "real-storage");
+            Directory.CreateDirectory(real);
+            var via = Path.Combine(_root, "via");
+            new ManagedJunctionService().Create(via, real);
+            var viewRoot = Path.Combine(via, "views");
+            var generation = CreateGeneration(viewRoot, location);
+            var service = CreateService();
+
+            service.Attach(location.Id, location.DisplayName, location.GameRoot, generation, endpoint);
+            service.Attach(location.Id, location.DisplayName, location.GameRoot, generation, endpoint);
+
+            Assert.True(service.IsAttachedToGeneration(location.Id, location.DisplayName, generation, endpoint));
+            var plan = service.PreflightLauncherDetach(viewRoot,
+                [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]);
+            Assert.Equal(1, service.DetachLauncherConnections(plan));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(endpoint.OverlayRoot));
+            Directory.Delete(via, recursive: false);
         }
     }
 
@@ -256,7 +341,7 @@ public sealed class LauncherCleanupTests : IDisposable
             File.WriteAllText(sentinel, "ordinary");
             var configurationBefore = File.ReadAllBytes(endpoint.ConfigurationPath);
 
-            var error = Assert.Throws<InvalidOperationException>(() => CreateService()
+            var error = Assert.Throws<LauncherCleanupBlockedException>(() => CreateService()
                 .PreflightLauncherDetach(library.ViewRoot,
                     [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]));
 
@@ -264,6 +349,7 @@ public sealed class LauncherCleanupTests : IDisposable
             Assert.Equal(configurationBefore, File.ReadAllBytes(endpoint.ConfigurationPath));
             Assert.True(Directory.Exists(occupied));
             Assert.Equal("ordinary", File.ReadAllText(sentinel));
+            Assert.Contains("ordinary folder", error.Message, StringComparison.Ordinal);
             Assert.Single(library.LauncherConnections(location.Id));
         }
     }
@@ -286,7 +372,7 @@ public sealed class LauncherCleanupTests : IDisposable
         SeedQueueAndSelection(library.DatabasePath, location.Id, gameRoot);
         File.Delete(Path.Combine(connection.LauncherRoot, "polplugins", "pivot.dll"));
 
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<LauncherCleanupBlockedException>(() =>
         {
             var plan = CreateService().PreflightLauncherDetach(library.ViewRoot,
                 [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]);
@@ -298,6 +384,127 @@ public sealed class LauncherCleanupTests : IDisposable
         Assert.Equal(pack.GenerationRoot, library.CurrentPackGenerationRoot(location.Id));
         Assert.Equal(1, CountRows(library.DatabasePath, "enhancement_queue"));
         Assert.Equal(1, CountRows(library.DatabasePath, "selections"));
+    }
+
+    [Fact]
+    public void UnavailableLaunchersAreForgottenOnlyOnRequestAndNeverWhileTheGameRuns()
+    {
+        var launcher = CreateAshita("forget", validXipivot: false);
+        var requests = new[]
+        {
+            Request(Connection("forget", "Forget", LauncherKind.Ashita, launcher.LauncherRoot)),
+            Request(Connection("gone", "Gone", LauncherKind.Ashita, Path.Combine(_root, "gone"))),
+        };
+        Assert.True(Assert.Throws<LauncherCleanupBlockedException>(() =>
+            CreateService().PreflightLauncherDetach(_root, requests)).CanForget);
+        Assert.Equal(0, CreateService().PreflightLauncherDetach(_root, requests, forgetUnavailable: true).ConnectionCount);
+
+        var running = new FederatedAttachmentService(null, (_, _) => throw new InvalidOperationException("Close pol"));
+        Assert.False(Assert.Throws<LauncherCleanupBlockedException>(() =>
+            running.PreflightLauncherDetach(_root, requests, forgetUnavailable: true)).CanForget);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedReplacementOfAnotherFoundrysLinkReportsTheRealErrorAndLeavesNothingHalfMade(bool otherFolderDeleted)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (library, location, _, endpoint) = CreateStoredConnection("rollback");
+        using (library)
+        {
+            var otherRoot = Path.Combine(_root, "other-foundry");
+            var other = CreateGeneration(Path.Combine(otherRoot, "views"), location);
+            var service = CreateService();
+            service.Attach(location.Id, location.DisplayName, location.GameRoot, other, endpoint);
+            if (otherFolderDeleted) Directory.Delete(otherRoot, recursive: true);
+            var configuration = File.ReadAllBytes(endpoint.ConfigurationPath);
+            var mine = CreateGeneration(library.ViewRoot, location);
+            File.WriteAllText(Path.Combine(mine, "attachment-backups"), "a file where the backup folder goes");
+
+            var error = Assert.ThrowsAny<IOException>(() => service.Attach(
+                location.Id, location.DisplayName, location.GameRoot, mine, endpoint, replaceOtherFoundry: true));
+
+            Assert.Contains("attachment-backups", error.Message, StringComparison.Ordinal);
+            Assert.Equal(configuration, File.ReadAllBytes(endpoint.ConfigurationPath));
+            var link = Path.Combine(endpoint.OverlayRoot, $"Texture Foundry - {location.DisplayName}");
+            if (otherFolderDeleted)
+            {
+                Assert.Empty(Directory.EnumerateFileSystemEntries(endpoint.OverlayRoot));
+                return;
+            }
+            Assert.True(service.IsAttachedToGeneration(location.Id, location.DisplayName, other, endpoint));
+            Directory.Delete(link, recursive: false);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RenamedGameLeavesNoOldLinkOrSettingsEntry(bool attachAgain)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (library, location, connection, endpoint) = CreateStoredConnection("old");
+        using (library)
+        {
+            var service = CreateService();
+            service.Attach(location.Id, location.DisplayName, location.GameRoot,
+                CreateGeneration(library.ViewRoot, location), endpoint);
+            library.RenameLocation(location.Id, "New name");
+            location = Assert.Single(library.Locations());
+
+            if (attachAgain)
+            {
+                var generation = CreateGeneration(library.ViewRoot, location);
+                Assert.False(service.IsAttachedToGeneration(
+                    location.Id, location.DisplayName, generation, endpoint, allowLegacyNames: false));
+                service.Attach(location.Id, location.DisplayName, location.GameRoot, generation, endpoint);
+                Assert.Equal(["Texture Foundry - New name"],
+                    new DirectoryInfo(endpoint.OverlayRoot).GetFileSystemInfos().Select(item => item.Name));
+            }
+            else
+            {
+                var plan = service.PreflightLauncherDetach(library.ViewRoot,
+                    [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]);
+                Assert.Equal(1, service.DetachLauncherConnections(plan));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(endpoint.OverlayRoot));
+            }
+            Assert.DoesNotContain("Old game", File.ReadAllText(endpoint.ConfigurationPath), StringComparison.Ordinal);
+            service.DetachLocation(location.Id, location.DisplayName, location.GameRoot, library.ViewRoot, endpoint);
+        }
+    }
+
+    [Fact]
+    public void JunctionPathsMayHoldAmpersandsButNotExpansions()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var target = Path.Combine(_root, "R & D ^ 100%", "pack");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "sentinel.txt"), "here");
+        var link = Path.Combine(_root, "Texture Foundry - R & D");
+        var junctions = new ManagedJunctionService();
+        junctions.Create(link, target);
+        Assert.Equal("here", File.ReadAllText(Path.Combine(link, "sentinel.txt")));
+        junctions.RemoveLeaf(link, target);
+        Assert.Throws<InvalidDataException>(() => junctions.Create(Path.Combine(_root, "%TEMP%"), target));
+    }
+
+    [Fact]
+    public void CommaInAGameNameKeepsWindowersOverlayListWhole()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var library = new FederatedLibrary(Path.Combine(_root, "comma-library"));
+        var location = library.RegisterLocation("Retail, test", CreateGame("comma-game"));
+        var endpoint = CreateWindower("comma-windower");
+        var service = CreateService();
+        var generation = CreateGeneration(library.ViewRoot, location);
+
+        service.Attach(location.Id, location.DisplayName, location.GameRoot, generation, endpoint);
+
+        Assert.True(service.IsAttachedToGeneration(location.Id, location.DisplayName, generation, endpoint));
+        Assert.Equal(1, service.DetachLocation(
+            location.Id, location.DisplayName, location.GameRoot, library.ViewRoot, endpoint));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(endpoint.OverlayRoot));
     }
 
     private (FederatedLibrary Library, GameLocation Location, LauncherConnection Connection, XipivotEndpoint Endpoint)

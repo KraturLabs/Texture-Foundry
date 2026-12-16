@@ -128,8 +128,15 @@ public sealed class AppearancePreviewWorkspace : IDisposable, IAsyncDisposable
                 continue;
             }
             staleLock?.Dispose();
-            DeleteWorkspace(workspace, projectsRoot);
-            removed++;
+            try
+            {
+                DeleteWorkspace(workspace, projectsRoot);
+                removed++;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // In use by another program; it must not stop this comparison. A later sweep gets it.
+            }
         }
         return removed;
     }

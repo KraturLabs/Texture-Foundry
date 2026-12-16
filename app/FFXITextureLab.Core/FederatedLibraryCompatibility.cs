@@ -96,8 +96,17 @@ public sealed partial class FederatedLibrary
         if (sourceHash is not null) command.Parameters.AddWithValue("$source", sourceHash);
         using var reader = command.ExecuteReader();
         var rows = new List<CompatibilityOccurrence>();
-        while (reader.Read()) rows.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2),
-            reader.GetString(3), Path.Combine(reader.GetString(4), reader.GetString(2).Replace('/', Path.DirectorySeparatorChar)), reader.GetString(5)));
+        var roots = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read())
+        {
+            var root = reader.GetString(4);
+            if (!roots.TryGetValue(root, out var exists)) roots[root] = exists = Directory.Exists(root);
+            // A game whose folder is gone (drive unplugged, moved) has nothing to enhance; another enabled game
+            // with the same file still does.
+            if (!exists) continue;
+            rows.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2),
+            reader.GetString(3), Path.Combine(root, reader.GetString(2).Replace('/', Path.DirectorySeparatorChar)), reader.GetString(5)));
+        }
         return rows;
     }
 

@@ -23,9 +23,16 @@ def installed_engine() -> str:
 
 def read_settings(root: Path, backend: str = "auto") -> tuple[str, int]:
     path = root / "config" / "inference.local.json"
-    settings = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    except ValueError:   # (a locked file raises OSError instead, and is left alone)
+        settings = None
     if not isinstance(settings, dict):
-        raise ValueError(f"Invalid inference settings: {path}")
+        try:   # Same as ProcessingEngineSettings.Read: keep the damaged file aside and use the defaults.
+            path.replace(path.with_name(f"{path.name}.broken"))
+        except OSError:
+            pass
+        settings = {}
     requested = os.environ.get(
         "FFXI_TEXTURE_FOUNDRY_GPU_BACKEND",
         settings.get("backend", "auto") if backend == "auto" else backend,

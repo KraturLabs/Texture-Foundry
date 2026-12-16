@@ -57,7 +57,7 @@ def _required_packages(project_root: Path) -> dict[str, str]:
     engine = installed_engine()
     required["torch"] = EXPECTED_TORCH[engine]
     required["torchvision"] = EXPECTED_TORCHVISION[engine]
-    required["ffxi-texture-lab"] = "1.1.5"
+    required["ffxi-texture-lab"] = "1.1.6"
     return required
 
 
@@ -184,7 +184,7 @@ def _collect_vulkan(root: Path, game_root: Path | None, require_dotnet: bool, de
         issues.append(f"Default Model runtime is missing, damaged or unavailable: {error}")
     tool = root / "tools/texconv.exe"
     if not tool.is_file() or _sha256(tool) != EXPECTED_TEXCONV_SHA256:
-        issues.append("The required texconv tool is missing or damaged; reinstall Texture Foundry.")
+        issues.append("The required texconv tool is missing or damaged; run the Texture Foundry installer again.")
     if game_root is not None:
         issue = _game_root_issue(game_root)
         if issue:
@@ -234,7 +234,7 @@ def collect_environment(
         and pbrify_sha256 == EXPECTED_PBRIFY_SHA256
     )
     if not pbrify_valid:
-        issues.append("PBRify V4 is missing or has the wrong hash; run setup with -Models current")
+        issues.append("PBRify V4 is missing or damaged; run the Texture Foundry installer again")
 
     hdcube3 = project_root / "models" / "character-upscaler-detour" / "4xHDcube3_500k.pth"
     hdcube3_present = hdcube3.is_file()
@@ -292,6 +292,7 @@ def collect_environment(
         selected_backend = "cuda"
     elif requested_backend == "cuda":
         issues.append("This installation was set up for an NVIDIA graphics card, but none is usable. "
+                      "Update the NVIDIA driver to version 580 or newer and restart the PC. "
                       "If the card changed, run the Texture Foundry installer again.")
     elif (
         directml_available
@@ -307,9 +308,9 @@ def collect_environment(
         )
     elif selected_backend in {"cuda", "vulkan"}:
         if not hdcube3_valid:
-            issues.append("HDCube3 is missing or has the wrong hash in models/character-upscaler-detour")
+            issues.append("HDCube3 is missing or damaged; run the Texture Foundry installer again")
         if not texturedat2_valid:
-            issues.append("TextureDAT2 is missing or has the wrong hash in models/character-upscaler-detour")
+            issues.append("TextureDAT2 is missing or damaged; run the Texture Foundry installer again")
     if requested_backend == "directml" or (
         requested_backend == "auto" and not torch_details["cuda_available"]
     ):
@@ -323,7 +324,7 @@ def collect_environment(
     texconv_sha256 = _sha256(texconv) if texconv.is_file() else None
     texconv_valid = texconv_sha256 == EXPECTED_TEXCONV_SHA256
     if not texconv_valid:
-        issues.append("The pinned texconv.exe is missing or has the wrong hash; run setup with -DownloadTexconv")
+        issues.append("The texconv tool is missing or damaged; run the Texture Foundry installer again")
 
     game_root_text = str(game_root.resolve()) if game_root is not None else None
     if game_root is not None:

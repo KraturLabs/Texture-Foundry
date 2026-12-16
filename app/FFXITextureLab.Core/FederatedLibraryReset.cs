@@ -98,21 +98,10 @@ public sealed partial class FederatedLibrary
             ? Directory.EnumerateFiles(ObjectRoot, "*", SearchOption.AllDirectories).Count()
             : 0;
 
-        var resetPaths = new[]
-        {
-            ObjectRoot,
-            Path.Combine(ViewRoot, "generations"),
-            Path.Combine(ViewRoot, "locations"),
-            Path.Combine(Root, "r"),
-            Path.Combine(Root, "runtime"),
-            Path.Combine(Root, "appearance-preview-runtime"),
-            Path.Combine(Root, "pv"),
-            Path.Combine(normalizedProjectRoot, "work", "cache", "cleaner-v1"),
-        };
         var legacyPointer = Path.Combine(ViewRoot, "current.json");
         var friendlyLinks = CollectFriendlyPackLinks();
         var quarantineRoot = Path.Combine(Root, "reset-quarantine", Guid.NewGuid().ToString("N"));
-        var staged = StageResetPaths(resetPaths, legacyPointer, quarantineRoot, normalizedProjectRoot);
+        var staged = StageResetPaths(ResetPaths(), legacyPointer, quarantineRoot, normalizedProjectRoot);
 
         try
         {
@@ -165,6 +154,69 @@ public sealed partial class FederatedLibrary
         return new GeneratedTextureResetSummary(
             builtDats, enhancedObjects, packGenerations, queueItems, storedFiles,
             staged.Count(item => item.IsDirectory), deferredCleanup);
+    }
+
+    // Their order names the folders inside reset-quarantine (d-00, d-01...): add only at the end.
+    private string[] ResetPaths() =>
+    [
+        ObjectRoot,
+        Path.Combine(ViewRoot, "generations"),
+        Path.Combine(ViewRoot, "locations"),
+        Path.Combine(Root, "r"),
+        Path.Combine(Root, "runtime"),
+        Path.Combine(Root, "appearance-preview-runtime"),
+        Path.Combine(Root, "pv"),
+        Path.Combine(Path.GetDirectoryName(Root) ?? Root, "cache", "cleaner-v1"),
+    ];
+
+    /// <summary>
+    /// Finishes a Reset that was cut off (power, crash) or could not delete its folder: puts the textures back
+    /// when the database still has them, deletes them when it doesn't.
+    /// </summary>
+    private void FinishInterruptedReset()
+    {
+        var quarantine = Path.Combine(Root, "reset-quarantine");
+        if (!Directory.Exists(quarantine) || !Directory.EnumerateDirectories(quarantine).Any())
+        {
+            return;
+        }
+        try
+        {
+            using var activityLock = CumulativeBatchWorkspace.AcquireExclusiveLibraryActivityLock(Root);
+            var committed = CountRows("built_dat_variants") + CountRows("enhanced_objects") +
+                CountRows("pack_generations") == 0;
+            foreach (var folder in Directory.GetDirectories(quarantine))
+            {
+                if (committed)
+                {
+                    // Tens of GB: in the background, and whatever is left goes at the next start.
+                    _ = Task.Run(() => TryDeleteDirectory(new DirectoryInfo(folder)));
+                    continue;
+                }
+                var staged = ResetPaths()
+                    .Select((path, index) => new StagedResetPath(path, Path.Combine(folder, $"d-{index:D2}"), true))
+                    .Append(new StagedResetPath(Path.Combine(ViewRoot, "current.json"),
+                        Path.Combine(folder, "f-current.json"), false))
+                    .Where(item => PathExists(item.Staged))
+                    .ToArray();
+                // New textures were saved since, so which of the two the database means is unknown: leave both.
+                if (staged.Any(item => item.IsDirectory
+                        ? Directory.Exists(item.Original) && Directory.EnumerateFileSystemEntries(item.Original).Any()
+                        : File.Exists(item.Original)))
+                {
+                    continue;
+                }
+                foreach (var item in staged.Where(item => item.IsDirectory && Directory.Exists(item.Original)))
+                {
+                    Directory.Delete(item.Original);
+                }
+                RestoreStagedResetPaths(staged, folder);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // A Reset is running in another window, or a file is in use: the next start tries again.
+        }
     }
 
     public string? CurrentLocationPackRoot(string locationId)

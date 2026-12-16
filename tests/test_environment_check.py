@@ -21,7 +21,7 @@ def test_package_check_accepts_exact_pins_and_reports_drift(tmp_path: Path, monk
         "numpy": "2.5.2",
         "torch": environment_check.EXPECTED_TORCH[engine],
         "torchvision": environment_check.EXPECTED_TORCHVISION[engine],
-        "ffxi-texture-lab": "1.1.5",
+        "ffxi-texture-lab": "1.1.6",
     }
 
     assert environment_check.package_mismatches(tmp_path, versions.__getitem__) == []
@@ -212,3 +212,30 @@ def test_largest_texture_side_reflects_the_card_classes_we_measured() -> None:
     assert environment_check.largest_texture_side(5 * gib, 6 * gib) < 1024
     assert environment_check.largest_texture_side(int(14.5 * gib), 16 * gib) > 1500
     assert environment_check.largest_texture_side(0, 8 * gib) == 0
+
+
+@pytest.mark.parametrize("damaged", ['{"backend": "cu', "[]", ""])
+def test_damaged_settings_are_set_aside_and_defaults_used(tmp_path: Path, monkeypatch, damaged: str) -> None:
+    monkeypatch.delenv("FFXI_TEXTURE_FOUNDRY_GPU_BACKEND", raising=False)
+    monkeypatch.setattr(inference_settings, "installed_engine", lambda: "cuda")
+    path = tmp_path / "config" / "inference.local.json"
+    path.parent.mkdir()
+    path.write_text(damaged, encoding="utf-8")
+
+    assert inference_settings.read_settings(tmp_path) == ("cuda", 0)
+    assert not path.exists()
+    assert path.with_name("inference.local.json.broken").read_text(encoding="utf-8") == damaged
+
+
+def test_locked_settings_are_left_alone(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "config" / "inference.local.json"
+    path.parent.mkdir()
+    path.write_text("{}", encoding="utf-8")
+
+    def locked(*_args, **_kwargs):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    with pytest.raises(PermissionError):
+        inference_settings.read_settings(tmp_path)
+    assert path.exists()

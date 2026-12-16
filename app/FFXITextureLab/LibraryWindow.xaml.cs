@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.ComponentModel;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -61,6 +62,8 @@ public partial class LibraryWindow : Window
     private readonly SemaphoreSlim _packSyncGate = new(1, 1);
     private readonly Dictionary<string, string> _locationActivity = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _locationNotices = new(StringComparer.Ordinal);
+    // Kept apart from the notices above, which a successful texture sync clears.
+    private readonly Dictionary<string, string> _locationCheckProblems = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LauncherNotice> _launcherNotices = new(StringComparer.Ordinal);
     private readonly ObservableCollection<LocationCard> _locationCards = [];
     private IReadOnlyDictionary<string, int> _locationTextureCounts =
@@ -131,18 +134,8 @@ public partial class LibraryWindow : Window
         InitializeComponent();
         SourceInitialized += (_, _) => NativeWindowTheme.Apply(this);
         _projectRoot = session.ProjectRoot;
-        FederatedLibraryRelocationReport? relocation;
-        try
-        {
-            relocation = FederatedLibraryRelocation.RelocateLegacyRootIfNeeded(_projectRoot);
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            // Opening the default library now would create a second, empty storage folder.
-            FoundryMessageWindow.ShowMessage(null, "Texture storage needs attention", error.Message, FoundryMessageKind.Error);
-            Application.Current.Shutdown(-1);
-            throw;
-        }
+        // A failure ends start-up (App shows it): opening the library anyway would create a second, empty one.
+        var relocation = FederatedLibraryRelocation.RelocateLegacyRootIfNeeded(_projectRoot);
         _library = new FederatedLibrary(FederatedLibrary.DefaultRoot(_projectRoot));
         if (relocation is not null)
         {
@@ -207,7 +200,8 @@ public partial class LibraryWindow : Window
             RefreshInstallationActionAvailability();
             RefreshGames();
 
-            ApplyCurrentStartupState(catalogReady && summariesReady);
+            // A game that could not be checked has its reason on its card in Libraries.
+            ApplyCurrentStartupState(catalogReady && summariesReady, remainOnLibraries: _locationCheckProblems.Count > 0);
         };
     }
 
@@ -268,7 +262,7 @@ public partial class LibraryWindow : Window
         bool remainOnLibraries = false,
         bool showFirstLibraryContinue = false)
     {
-        var workflowAvailable = state == StartupState.Ready;
+        var workflowAvailable = state == StartupState.Ready && !_packOperationRunning;
         GamesNav.IsEnabled = true;
         ChooseNav.IsEnabled = workflowAvailable;
         LookNav.IsEnabled = workflowAvailable;
@@ -514,6 +508,8 @@ public partial class LibraryWindow : Window
                     : location.Enabled ? "Enabled" : "Disabled";
             var statusDetail = hasActivity
                 ? activity!
+                : _locationCheckProblems.ContainsKey(location.Id)
+                    ? "Needs attention"
                 : needsDetach
                     ? "Finish removing texture links"
                     : !runtimeKnown
@@ -523,16 +519,17 @@ public partial class LibraryWindow : Window
                             : countKnown && textureCount > 0
                                 ? "Enhanced textures ready"
                                 : "No enhanced textures ready for this installation";
-            var installationProblem = _locationNotices.GetValueOrDefault(location.Id) ?? string.Empty;
+            var installationProblem = _locationCheckProblems.GetValueOrDefault(location.Id) ??
+                _locationNotices.GetValueOrDefault(location.Id) ?? string.Empty;
             var actionEnabled = InstallationActionAvailability.CanMutate(
                 _startupCatalogWorkRunning,
-                _installationWorkRunning,
+                _installationWorkRunning || _packOperationRunning,
                 _packSyncRunning,
                 enhancementRunning: false,
                 _locationActivity.ContainsKey(location.Id));
             var mutationEnabled = InstallationActionAvailability.CanMutate(
                 _startupCatalogWorkRunning,
-                _installationWorkRunning,
+                _installationWorkRunning || _packOperationRunning,
                 _packSyncRunning,
                 _enhancementCancellation is not null,
                 _locationActivity.ContainsKey(location.Id));
@@ -766,7 +763,11 @@ public partial class LibraryWindow : Window
 
     private static string LauncherFailureStatus(string detail)
     {
-        if (detail.Contains("running", StringComparison.OrdinalIgnoreCase))
+        if (detail.StartsWith("Another Texture Foundry folder is connected", StringComparison.Ordinal))
+        {
+            return "Connected to another Texture Foundry";
+        }
+        if (IsGameRunningMessage(detail) || detail.Contains("running", StringComparison.OrdinalIgnoreCase))
         {
             return "Close the game to change texture links";
         }
@@ -793,6 +794,12 @@ public partial class LibraryWindow : Window
         }
         return "Texture connection could not be updated";
     }
+
+    /// <summary>The refusal from FederatedAttachmentService.EnsureGameNotRunning.</summary>
+    private static bool IsGameRunningMessage(string message) =>
+        message.StartsWith("Close ", StringComparison.Ordinal) &&
+        (message.Contains(" before changing XIPivot", StringComparison.Ordinal) ||
+         message.Contains(" before changing its Texture Foundry pack", StringComparison.Ordinal));
 
     private void LocationCardHeader_Click(object sender, RoutedEventArgs e)
     {
@@ -1206,7 +1213,10 @@ public partial class LibraryWindow : Window
             {
                 var replacing = _library.LauncherConnections(existing.Id)
                     .Any(item => item.Kind == launcherKind.Value);
-                await DetachReplacedLauncherConnectionAsync(existing, launcherKind.Value, launcherRoot);
+                if (!await DetachReplacedLauncherConnectionAsync(existing, launcherKind.Value, launcherRoot))
+                {
+                    return;
+                }
                 var connection = _library.AddLauncherConnection(existing.Id, launcherKind.Value, launcherRoot);
                 _installationStateRevision++;
                 var xipivotReady = TryGetReadyLauncherEndpoint(connection, out _);
@@ -1295,26 +1305,25 @@ public partial class LibraryWindow : Window
             BeginReadyLibraryActivity();
             SetInstallationWork(true);
             var inspectionRevision = ++_installationStateRevision;
-            var locations = _library.Locations().Where(item => item.Enabled).ToArray();
-            for (var index = 0; index < locations.Length; index++)
+            try
             {
-                var location = locations[index];
-                GamesSummaryText.Text = $"Checking {location.DisplayName} ({index + 1:N0}/{locations.Length:N0})";
-                await ReconcileInstallationInBackgroundAsync(
-                    new InstallationReconciliationTarget(location.Id, location.DisplayName, location.GameRoot),
-                    new Progress<LibraryProgress>(value => GamesSummaryText.Text = value.Message),
-                    _lifetime.Token);
+                await ReconcileConfiguredInstallationsAsync(_lifetime.Token);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                _startupFailure = null;
+                PreserveStartupFailure(error);
+                RefreshAllSummaries();
+                ApplyCurrentStartupState(startupWorkSucceeded: false);
+                ShowError("Installation check stopped", error);
+                return;
             }
             RefreshAllSummaries();
-            var synchronizationSucceeded = true;
-            if (locations.Length > 0)
-            {
-                synchronizationSucceeded = await SynchronizeEnabledLocationsAsync(showErrors: true);
-            }
+            var synchronizationSucceeded = await SynchronizeEnabledLocationsAsync(showErrors: true);
             await RefreshInstallationDiagnosticsAsync(inspectionRevision);
             ApplyCurrentStartupStateAfterSuccessfulLibraryWork();
-            GamesSummaryText.Text = synchronizationSucceeded
-                ? "Installation status is current. Disabled games were inspected without changing their files or links."
+            GamesSummaryText.Text = synchronizationSucceeded && _locationCheckProblems.Count == 0
+                ? "Installation status is current. Disabled games were not checked."
                 : "Check complete. One or more enabled games need attention. Review the details below.";
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -1328,7 +1337,7 @@ public partial class LibraryWindow : Window
         }
     }
 
-    private void RenameLocationButton_Click(object sender, RoutedEventArgs e)
+    private async void RenameLocationButton_Click(object sender, RoutedEventArgs e)
     {
         if (LocationFrom(sender) is not { } selected)
         {
@@ -1344,9 +1353,9 @@ public partial class LibraryWindow : Window
         {
             _library.RenameLocation(selected.Id, dialog.FriendlyName);
             _installationStateRevision++;
-            // A rename only changes this card's label. Saved-texture counts, cross-installation
-            // overlap, and finished-area progress are all unaffected.
+            // Saved-texture counts and finished-area progress are unaffected; only XIPivot's entry carries the name.
             RefreshGames();
+            await SynchronizeEnabledLocationsAsync(selected.Id);
         }
         catch (Exception error)
         {
@@ -1383,6 +1392,7 @@ public partial class LibraryWindow : Window
             await ReconcileInstallationInBackgroundAsync(
                 new InstallationReconciliationTarget(selected.Id, selected.DisplayName, newGameRoot),
                 new Progress<LibraryProgress>(value => GamesSummaryText.Text = value.Message), _lifetime.Token);
+            _locationCheckProblems.Remove(selected.Id);
             _installationStateRevision++;
             RefreshAllSummaries();
             await SynchronizeEnabledLocationsAsync(selected.Id, showErrors: true);
@@ -1428,12 +1438,14 @@ public partial class LibraryWindow : Window
             _locationNotices.Remove(selected.Id);
             _locationActivity[selected.Id] = selected.Enabled || selected.NeedsDetach
                 ? "Disabling · removing Texture Foundry links"
-                : "Enabling · applying saved textures";
+                : "Enabling · checking the game files";
             RefreshGames();
             if (selected.NeedsDetach)
             {
-                await Task.Run(() => DetachAllLauncherEndpoints(
-                    _library, _attachmentService, selected.Id, selected.DisplayName, selected.GameRoot));
+                if (await DetachLaunchersAsync(LauncherDetachRequests(selected)) is null)
+                {
+                    return;
+                }
                 _locationRuntimeStates[selected.Id] = InspectLocationRuntime(
                     _library, _attachmentService,
                     _library.Locations().Single(location => location.Id == selected.Id));
@@ -1445,9 +1457,12 @@ public partial class LibraryWindow : Window
             }
             if (selected.Enabled)
             {
-                await Task.Run(() => DetachAllLauncherEndpoints(
-                    _library, _attachmentService, selected.Id, selected.DisplayName, selected.GameRoot));
+                if (await DetachLaunchersAsync(LauncherDetachRequests(selected)) is null)
+                {
+                    return;
+                }
                 _library.SetLocationEnabled(selected.Id, false);
+                _locationCheckProblems.Remove(selected.Id);
                 _locationRuntimeStates[selected.Id] = InspectLocationRuntime(
                     _library, _attachmentService,
                     _library.Locations().Single(location => location.Id == selected.Id));
@@ -1457,21 +1472,25 @@ public partial class LibraryWindow : Window
                 ApplyCurrentStartupStateAfterSuccessfulLibraryWork();
                 return;
             }
+            // Disabled games are not checked at start, so this one's files may have changed since.
+            await ReconcileInstallationInBackgroundAsync(
+                new InstallationReconciliationTarget(selected.Id, selected.DisplayName, ExistingGameRoot(selected.GameRoot)),
+                new Progress<LibraryProgress>(value => GamesSummaryText.Text = value.Message), _lifetime.Token);
             _library.SetLocationEnabled(selected.Id, true);
             await RefreshBrowseAsync(refreshAvailability: true, refreshCounts: true);
             await SynchronizeEnabledLocationsAsync(selected.Id, showErrors: true);
             ApplyCurrentStartupStateAfterSuccessfulLibraryWork();
         }
-        catch (Exception error)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
-            _locationActivity.Remove(selected.Id);
-            RefreshGames();
+            var disabling = selected.Enabled || selected.NeedsDetach;
             ShowError(
-                $"{selected.DisplayName} could not be {(selected.Enabled ? "disabled" : "enabled")}",
-                FriendlyInstallError(error, xipivotOperation: true));
+                $"{selected.DisplayName} could not be {(disabling ? "disabled" : "enabled")}",
+                FriendlyInstallError(error, xipivotOperation: disabling));
         }
         finally
         {
+            _locationActivity.Remove(selected.Id);
             SetInstallationWork(false);
         }
     }
@@ -1580,11 +1599,12 @@ public partial class LibraryWindow : Window
                                 launcherFailures));
                             continue;
                         }
+                        var damagedTextures = 0;
                         if (!library.CurrentLocationPackMatchesCandidates(location.Id, candidates))
                         {
-                            library.MaterializeLocationPackViewAsync(
+                            damagedTextures = library.MaterializeLocationPackViewAsync(
                                     location.Id, candidates, progress, _lifetime.Token)
-                                .GetAwaiter().GetResult();
+                                .GetAwaiter().GetResult().DamagedTextureCount;
                         }
                         var current = library.CurrentPackGenerationRoot(location.Id) ??
                             throw new InvalidOperationException(
@@ -1623,7 +1643,8 @@ public partial class LibraryWindow : Window
                             textureCount,
                             InspectLocationRuntime(library, attachmentService, location),
                             launcherFailures.FirstOrDefault()?.Error,
-                            launcherFailures));
+                            launcherFailures,
+                            damagedTextures));
                     }
                     catch (Exception error)
                     {
@@ -1652,13 +1673,22 @@ public partial class LibraryWindow : Window
                 }
                 foreach (var failure in result.LauncherFailures)
                 {
-                    _launcherNotices[failure.ConnectionId] = new LauncherNotice(
-                        FriendlyInstallError(failure.Error, xipivotOperation: true));
+                    var message = FriendlyInstallError(failure.Error, xipivotOperation: true);
+                    _launcherNotices[failure.ConnectionId] = new LauncherNotice(message,
+                        RetryAllowed: IsGameRunningMessage(message) ||
+                            ExceptionChain(failure.Error).Any(item => item is OtherTextureFoundryLinkException));
                 }
                 if (!result.Success && result.LauncherFailures.Count == 0 && result.Error is not null)
                 {
                     _locationNotices[result.Id] =
                         $"The enhanced texture pack could not be prepared: {FriendlyInstallError(result.Error)}";
+                }
+                else if (result.DamagedTextures > 0)
+                {
+                    _locationNotices[result.Id] =
+                        $"{result.DamagedTextures:N0} saved texture{(result.DamagedTextures == 1 ? " was" : "s were")} damaged and " +
+                        "left out of this game's pack. Enhance the same content again to remake " +
+                        $"{(result.DamagedTextures == 1 ? "it" : "them")}.";
                 }
                 else
                 {
@@ -1774,31 +1804,32 @@ public partial class LibraryWindow : Window
             // Detaching, deleting this installation's rows, and recomputing the remaining
             // aggregates all run off the UI thread. Only this installation is touched; the
             // other installations keep their own current inventory, attachment, and saved textures.
+            if (await DetachLaunchersAsync(LauncherDetachRequests(selected)) is null)
+            {
+                return;
+            }
             await Task.Run(() =>
             {
-                var attachmentService = new FederatedAttachmentService();
                 using var library = OpenLibrary(libraryRoot);
-                DetachAllLauncherEndpoints(
-                    library, attachmentService, selected.Id, selected.DisplayName, selected.GameRoot);
                 library.RemoveLocation(selected.Id);
             }, _lifetime.Token);
             _installationStateRevision++;
             _locationActivity.Remove(selected.Id);
             _locationNotices.Remove(selected.Id);
+            _locationCheckProblems.Remove(selected.Id);
             _locationRuntimeStates.Remove(selected.Id);
             await RefreshBrowseAsync(refreshAvailability: true, refreshCounts: true);
             ApplyCurrentStartupStateAfterSuccessfulLibraryWork();
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            _locationActivity.Remove(selected.Id);
-            RefreshGames();
             ShowError(
                 "This installation could not be removed",
                 FriendlyInstallError(error, xipivotOperation: true));
         }
         finally
         {
+            _locationActivity.Remove(selected.Id);
             SetInstallationWork(false);
         }
     }
@@ -1896,9 +1927,9 @@ public partial class LibraryWindow : Window
             return;
         }
         ResetEnhancementOutcome();
-        _library.SetLogicalSelections(
+        TryChangeLibrary(() => _library.SetLogicalSelections(
             _allSupportedChoiceIds,
-            LogicalSelectionToggle.TargetState(_allSupportedSelectionState));
+            LogicalSelectionToggle.TargetState(_allSupportedSelectionState)));
         e.Handled = true;
         _ = RefreshSelectionSummariesAsync();
     }
@@ -1914,10 +1945,10 @@ public partial class LibraryWindow : Window
             return;
         }
         ResetEnhancementOutcome();
-        _library.SetLogicalSelections(
+        TryChangeLibrary(() => _library.SetLogicalSelections(
             _selectableFamilyChoiceIds,
             LogicalSelectionToggle.TargetState(SelectionState(
-                _currentFamilyChoices.Where(item => item.IsSelectable).Select(item => item.Selected))));
+                _currentFamilyChoices.Where(item => item.IsSelectable).Select(item => item.Selected)))));
         e.Handled = true;
         _ = RefreshSelectionSummariesAsync();
     }
@@ -1929,11 +1960,27 @@ public partial class LibraryWindow : Window
             return;
         }
         ResetEnhancementOutcome();
-        _library.SetLogicalSelections(
+        TryChangeLibrary(() => _library.SetLogicalSelections(
             node.SelectableLogicalNodeIds,
-            LogicalSelectionToggle.TargetState(node.Selected));
+            LogicalSelectionToggle.TargetState(node.Selected)));
         e.Handled = true;
         _ = RefreshSelectionSummariesAsync();
+    }
+
+    /// <summary>A change made straight from a click: a busy library shows a message instead of closing the app.</summary>
+    private bool TryChangeLibrary(Action change)
+    {
+        try
+        {
+            change();
+            return true;
+        }
+        catch (Exception error)
+        {
+            RecordNonFatalError("library-change", error);
+            ShowError("That change was not saved", error);
+            return false;
+        }
     }
 
     private LogicalSelectionSummary BrowseSummary() => _browseSelection?.Summary
@@ -1952,22 +1999,22 @@ public partial class LibraryWindow : Window
         bool refreshCounts = false)
     {
         var version = ++_browseRefreshVersion;
-        var recipe = _library.ActiveRecipe;
-        _completionSummaryReady = false;
-        _supportedLibraryProgressReady = false;
-        _logicalProgress = new Dictionary<string, LogicalNodeProgress>();
-        RefreshChoose(summary: BrowseSummary());
-        SelectLibraryProgressText.Text = "Checking saved textures…";
-        SelectLibraryPercentText.Text = "—";
-        EnhanceActionNoteText.Text = "Checking saved textures…";
-        RunEnhancementButton.IsEnabled = false;
-        AllSupportedCheckBox.IsEnabled = false;
-        ChoicesTree.IsEnabled = false;
-        SelectFamilyCheckBox.IsEnabled = false;
-        EnhanceSelectionPanel.Visibility = Visibility.Collapsed;
-        EnhanceCompletionPanel.Visibility = Visibility.Collapsed;
         try
         {
+            var recipe = _library.ActiveRecipe;
+            _completionSummaryReady = false;
+            _supportedLibraryProgressReady = false;
+            _logicalProgress = new Dictionary<string, LogicalNodeProgress>();
+            RefreshChoose(summary: BrowseSummary());
+            SelectLibraryProgressText.Text = "Checking saved textures…";
+            SelectLibraryPercentText.Text = "—";
+            EnhanceActionNoteText.Text = "Checking saved textures…";
+            RunEnhancementButton.IsEnabled = false;
+            AllSupportedCheckBox.IsEnabled = false;
+            ChoicesTree.IsEnabled = false;
+            SelectFamilyCheckBox.IsEnabled = false;
+            EnhanceSelectionPanel.Visibility = Visibility.Collapsed;
+            EnhanceCompletionPanel.Visibility = Visibility.Collapsed;
             await _browseGate.WaitAsync(_lifetime.Token);
             (LibraryBrowseView View, IReadOnlyDictionary<string, int>? Counts) result;
             try
@@ -2032,6 +2079,29 @@ public partial class LibraryWindow : Window
 
     private async void AppearanceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        try
+        {
+            await ChangeTreatmentAsync();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            RecordNonFatalError("treatment-change", error);
+            ShowError("The scale or color could not be changed", error);
+            TryChangeLibrary(() => ShowTreatmentSelection(_library.ActiveRecipe));
+        }
+    }
+
+    private void ShowTreatmentSelection(string recipe)
+    {
+        _loadingRecipe = true;
+        ScaleCombo.SelectedIndex = DetailChoiceIndex(recipe);
+        ColorCombo.SelectedIndex = BuildVariants.IsEnhancedColor(recipe) ? 1 : 0;
+        SyncTreatmentControls(recipe);
+        _loadingRecipe = false;
+    }
+
+    private async Task ChangeTreatmentAsync()
+    {
         if (_loadingRecipe || ScaleCombo.SelectedItem is not ComboBoxItem scaleItem ||
             ColorCombo.SelectedItem is not ComboBoxItem colorItem ||
             !TryParseDetailChoice(scaleItem.Tag, out var scale, out var doublePassFourX))
@@ -2040,11 +2110,7 @@ public partial class LibraryWindow : Window
         }
         if (_enhancementCancellation is not null)
         {
-            _loadingRecipe = true;
-            ScaleCombo.SelectedIndex = DetailChoiceIndex(_library.ActiveRecipe);
-            ColorCombo.SelectedIndex = BuildVariants.IsEnhancedColor(_library.ActiveRecipe) ? 1 : 0;
-            SyncTreatmentControls(_library.ActiveRecipe);
-            _loadingRecipe = false;
+            ShowTreatmentSelection(_library.ActiveRecipe);
             return;
         }
         var recipe = BuildVariants.FromAppearance(
@@ -2065,11 +2131,7 @@ public partial class LibraryWindow : Window
             if (dialog.ShowDialog() != true ||
                 dialog.Choice == PendingEnhancementChoice.ResumeSavedQueue)
             {
-                _loadingRecipe = true;
-                ScaleCombo.SelectedIndex = DetailChoiceIndex(previousRecipe);
-                ColorCombo.SelectedIndex = BuildVariants.IsEnhancedColor(previousRecipe) ? 1 : 0;
-                SyncTreatmentControls(previousRecipe);
-                _loadingRecipe = false;
+                ShowTreatmentSelection(previousRecipe);
                 if (dialog.Choice == PendingEnhancementChoice.ResumeSavedQueue)
                 {
                     ShowPage(EnhancePage, EnhanceNav);
@@ -2114,10 +2176,17 @@ public partial class LibraryWindow : Window
         }
         catch (Exception error)
         {
-            _library.GpuWorkloadMode = previousMode;
-            if (_enhancementCancellation is not null && _gpuWorkloadControlPath is not null)
+            try
             {
-                WriteGpuWorkloadControl(_gpuWorkloadControlPath, previousMode);
+                _library.GpuWorkloadMode = previousMode;
+                if (_enhancementCancellation is not null && _gpuWorkloadControlPath is not null)
+                {
+                    WriteGpuWorkloadControl(_gpuWorkloadControlPath, previousMode);
+                }
+            }
+            catch (Exception undoError)
+            {
+                RecordNonFatalError("gpu-mode-undo", undoError);
             }
             ShowError("GPU use could not be changed", error);
         }
@@ -2160,27 +2229,27 @@ public partial class LibraryWindow : Window
         {
             return;
         }
-        var nodeIds = ComparisonNodeIds();
-        if (nodeIds.Count == 0)
-        {
-            return;
-        }
-        var sources = _library.RepresentativeSources(nodeIds, 10);
-        if (sources.Count == 0)
-        {
-            return;
-        }
-        var location = _library.Locations().Single(item => item.Id == sources[0].LocationId);
-        var enhanceRecipes = await ResolveEnhanceRecipesForRunAsync(_lifetime.Token);
-        if (enhanceRecipes is null || _comparisonOpen)
-        {
-            return;
-        }
+        _comparisonOpen = true;
         ComparisonProgressWindow? preparing = null;
         using var comparisonCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         try
         {
-            _comparisonOpen = true;
+            var nodeIds = ComparisonNodeIds();
+            if (nodeIds.Count == 0)
+            {
+                return;
+            }
+            var sources = _library.RepresentativeSources(nodeIds, 10);
+            if (sources.Count == 0)
+            {
+                return;
+            }
+            var location = _library.Locations().Single(item => item.Id == sources[0].LocationId);
+            var enhanceRecipes = await ResolveEnhanceRecipesForRunAsync(_lifetime.Token);
+            if (enhanceRecipes is null)
+            {
+                return;
+            }
             preparing = new ComparisonProgressWindow { Owner = this };
             preparing.CancelRequested += (_, _) =>
             {
@@ -2260,7 +2329,8 @@ public partial class LibraryWindow : Window
             preparing?.CompleteAndClose();
             preparing = null;
             IsEnabled = true;
-            ShowError("Compare Samples stopped", FriendlyEnhancementFailure(error.Message));
+            ShowError("Compare Samples stopped",
+                FriendlyEnhancementFailure(LibraryDatabaseErrors.FriendlyMessage(error)));
         }
         finally
         {
@@ -2311,19 +2381,37 @@ public partial class LibraryWindow : Window
 
     private async void RunEnhancementButton_Click(object sender, RoutedEventArgs e)
     {
+        try
+        {
+            await RunEnhancementAsync();
+        }
+        catch (Exception error) when (!_isClosing)
+        {
+            RecordNonFatalError("enhancement", error);
+            ShowError("Enhancement could not continue", error);
+        }
+        catch (Exception)
+        {
+            // The window is closing.
+        }
+    }
+
+    private async Task RunEnhancementAsync()
+    {
         if (_enhancementCancellation is not null)
         {
             return;
         }
-        if (_installationWorkRunning)
+        if (_installationWorkRunning || _packOperationRunning)
         {
-            FoundryMessageWindow.ShowMessage(this, "Installation work is running",
-                "Finish the current game or launcher change before starting enhancement.");
+            FoundryMessageWindow.ShowMessage(this, "Library work is running",
+                "Wait for the current game, launcher or pack change to finish before starting enhancement.");
             return;
         }
         // The persistent model recipes are resolved once here and fixed for the whole run.
         var enhanceRecipes = await ResolveEnhanceRecipesForRunAsync(_lifetime.Token);
-        if (enhanceRecipes is null || _enhancementCancellation is not null || _installationWorkRunning)
+        if (enhanceRecipes is null || _enhancementCancellation is not null || _installationWorkRunning ||
+            _packOperationRunning)
         {
             return;
         }
@@ -2364,22 +2452,30 @@ public partial class LibraryWindow : Window
             ShowPage(ChoosePage, ChooseNav);
             return;
         }
+        if (!ConfirmFreeSpace())
+        {
+            return;
+        }
         var synchronizeFinishedWork = false;
         var makeNormalMaps = false;
         string? runRecipeId = null;
+        string? runError = null;
         await StopNormalMapsAsync();
-        if (_enhancementCancellation is not null)
+        if (_enhancementCancellation is not null || _installationWorkRunning || _packOperationRunning)
         {
             return;
         }
         try
         {
             ResetEnhancementOutcome();
+            _enhancementCompletedThisRun = 0;
+            _enhancementRunTotal = 0;
             if (replacePending)
             {
                 _library.DiscardPendingEnhancements();
             }
             _enhancementCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            RefreshKeepAwake();
             RefreshModelsAvailability();
             RefreshPacksAvailability();
             RunEnhancementButton.IsEnabled = false;
@@ -2399,139 +2495,15 @@ public partial class LibraryWindow : Window
             if (queue.QueuedSourceCount == 0)
             {
                 EnhanceStatusText.Text = "Preparing the saved textures for enabled libraries.";
-                RecordRunTexturePack(queue.RecipeId);
-                await SynchronizeEnabledLocationsAsync();
-                await RefreshSelectionSummariesAsync();
-                StartNormalMaps();
-                return;
-            }
-            var gpuWorkloadMode = _library.GpuWorkloadMode;
-            _gpuWorkloadControlPath = CreateGpuWorkloadControl(gpuWorkloadMode);
-            _stopAfterCurrentDatControlPath = CreateStopAfterCurrentDatControlPath();
-            _activeGpuWorkloadMode = gpuWorkloadMode;
-            _stopAfterCurrentDatRequested = false;
-            _finalizingGracefulStop = false;
-            _stopImmediatelyRequested = false;
-            RefreshInstallationActionAvailability();
-            RefreshGames();
-            _enhancementStopwatch.Restart();
-            _enhancementStage = "Starting enhancement";
-            _enhancementCompletedThisRun = 0;
-            _enhancementRunTotal = queue.QueuedSourceCount;
-            _enhancementSelectionTotal = queue.SelectedSourceCount;
-            _enhancementStartingReusable = queue.ReusableSourceCount;
-            _enhancementEstimateSampleCompleted = 0;
-            _enhancementEstimateSampleElapsed = TimeSpan.Zero;
-            _enhancementTimeEstimator = new RollingBatchTimeEstimator(
-                Math.Min(EnhancementEstimateSampleSize, _enhancementRunTotal),
-                Math.Min(EnhancementEstimateSampleSize, _enhancementRunTotal),
-                TimeSpan.Zero);
-            _enhancementTimeEstimator.Estimate(TimeSpan.Zero, 0, _enhancementRunTotal);
-            _enhancementEstimatedFinishAt = null;
-            _enhancementCurrentStepStartedAt = DateTimeOffset.UtcNow;
-            _enhancementCurrentStepKey = "starting";
-            _enhancementUiTimer.Start();
-            RunEnhancementButton.IsEnabled = false;
-            RunEnhancementButton.Visibility = Visibility.Collapsed;
-            DiscardPendingEnhancementButton.Visibility = Visibility.Collapsed;
-            SelectMoreContentButton.Visibility = Visibility.Collapsed;
-            ReturnToLibrariesButton.Visibility = Visibility.Collapsed;
-            CancelEnhancementButton.IsEnabled = true;
-            CancelEnhancementButton.Visibility = Visibility.Visible;
-            EnhanceFailurePanel.Visibility = Visibility.Collapsed;
-            EnhanceCurrentDatPanel.Visibility = Visibility.Visible;
-            EnhanceActionNoteText.Text = RunningEnhancementActionNote();
-            await using var processingSession = _pythonWorker.BeginEnhancementProcessSession();
-            var runner = new CumulativeEnhancementRunner(_library, _pythonWorker, start.Compatibility);
-            var totalSelected = queue.SelectedSourceCount;
-            var completedCleanly = false;
-            EnhanceProgress.Maximum = Math.Max(1, totalSelected);
-            EnhanceProgress.Value = Math.Min(EnhanceProgress.Maximum, _enhancementStartingReusable);
-            EnhanceCurrentProgress.Value = 0;
-            _enhancementCurrentProgressPhase = "starting";
-            _enhancementCurrentStepKey = "starting";
-            _enhancementCurrentStepStartedAt = DateTimeOffset.UtcNow;
-            EnhanceCurrentStatusText.Text = "Preparing files for enhancement";
-            EnhanceCurrentActivityText.Text = "Starting now";
-            RefreshRunningEnhancementStatus();
-            while (true)
-            {
-                var batchStartedAt = _enhancementStopwatch.Elapsed;
-                var progressActive = true;
-                EnhanceProgress.IsIndeterminate = false;
-                CumulativeEnhancementBatchResult result;
-                try
-                {
-                    result = await runner.RunNextBatchAsync(
-                        EnhancementBatchSize,
-                        new Progress<LibraryProgress>(value =>
-                        {
-                            if (!progressActive)
-                            {
-                                return;
-                            }
-                            ApplyEnhancementProgress(value);
-                            EnhanceProgress.Value = Math.Min(
-                                EnhanceProgress.Maximum,
-                                _enhancementStartingReusable + _enhancementCompletedThisRun);
-                            RefreshRunningEnhancementStatus();
-                        }),
-                        _enhancementCancellation.Token,
-                        gpuWorkloadMode,
-                        _gpuWorkloadControlPath,
-                        _stopAfterCurrentDatControlPath);
-                }
-                finally
-                {
-                    progressActive = false;
-                }
-                _enhancementCompletedThisRun += result.Completed;
-                var representativeCompleted = Math.Min(result.Completed, result.NewGpuDatCount);
-                if (representativeCompleted > 0)
-                {
-                    _enhancementEstimateSampleCompleted += representativeCompleted;
-                    _enhancementEstimateSampleElapsed += _enhancementStopwatch.Elapsed - batchStartedAt;
-                }
-                UpdateEnhancementEstimate();
-                _supportedLibraryProgress = _library.LogicalPathLibraryProgressForNodes(
-                    _allSupportedContentNodeIds, start.Compatibility);
-                _supportedLibraryProgressReady = true;
-                RefreshSelectSummary(_library.SelectionSummary(), _library.ActiveRecipe);
-                EnhanceProgress.IsIndeterminate = false;
-                EnhanceProgress.Value = Math.Min(
-                    EnhanceProgress.Maximum,
-                    _enhancementStartingReusable + _enhancementCompletedThisRun);
-                if (result.StoppedAfterCurrentDat)
-                {
-                    _enhancementIdleStatus =
-                        $"Stopped after the current file. {_enhancementCompletedThisRun:N0} new file{(_enhancementCompletedThisRun == 1 ? string.Empty : "s")} finalized; remaining work can be resumed.";
-                    EnhanceStatusText.Text = _enhancementIdleStatus;
-                    break;
-                }
-                if (result.Attempted == 0 || result.Queue.QueuedSourceCount == 0)
-                {
-                    _enhancementIdleStatus = result.Queue.FailedSourceCount == 0
-                        ? $"Finished {_enhancementCompletedThisRun:N0} new file{(_enhancementCompletedThisRun == 1 ? string.Empty : "s")} in {FriendlyDuration(_enhancementStopwatch.Elapsed)}."
-                        : $"Finished {_enhancementCompletedThisRun:N0}; {result.Queue.FailedSourceCount:N0} could not be enhanced. Details were saved for repair.";
-                    EnhanceStatusText.Text = _enhancementIdleStatus;
-                    completedCleanly = result.Queue.FailedSourceCount == 0;
-                    break;
-                }
-            }
-            if (completedCleanly)
-            {
                 makeNormalMaps = true;
-                _enhancementCompletionReceipt = new EnhancementCompletionReceipt(
-                    _enhancementSelectionTotal,
-                    _enhancementCompletedThisRun,
-                    _enhancementStartingReusable,
-                    queue.RecipeId,
-                    _enhancementStopwatch.Elapsed);
-                _enhancementCompletionPresentation = EnhancementCompletionPresentation.Preparing;
-                _library.ClearLogicalSelections();
             }
-            var selectionPreview = RefreshChoose(refreshProgress: true);
-            RefreshEnhance(selectionPreview);
+            else
+            {
+                (makeNormalMaps, runError) = await RunQueuedEnhancementsAsync(
+                    queue, start.Compatibility, _enhancementCancellation.Token);
+                var selectionPreview = RefreshChoose(refreshProgress: true);
+                RefreshEnhance(selectionPreview);
+            }
             synchronizeFinishedWork = true;
         }
         catch (OperationCanceledException) when (_isClosing)
@@ -2542,6 +2514,7 @@ public partial class LibraryWindow : Window
         {
             _enhancementIdleStatus = "Stopped. Finished files were saved, and the remaining work can be resumed.";
             EnhanceStatusText.Text = _enhancementIdleStatus;
+            CountFilesFinishedBeforeStop();
             // Stop keeps every completed DAT, so the run's pack reflects that saved work.
             synchronizeFinishedWork = _enhancementCompletedThisRun > 0;
         }
@@ -2551,13 +2524,17 @@ public partial class LibraryWindow : Window
         }
         catch (Exception error)
         {
+            RecordNonFatalError("enhancement", error);
             _enhancementIdleStatus = "Enhancement stopped. Finished files remain saved.";
-            ShowError("Enhancement stopped", FriendlyEnhancementFailure(error.Message));
+            runError = LibraryDatabaseErrors.FriendlyMessage(error);
+            CountFilesFinishedBeforeStop();
+            synchronizeFinishedWork = _enhancementCompletedThisRun > 0;
         }
         finally
         {
             _enhancementCancellation?.Dispose();
             _enhancementCancellation = null;
+            RefreshKeepAwake();
             if (!_isClosing) RefreshModelsAvailability();
             if (!_isClosing) RefreshPacksAvailability();
             RefreshInstallationActionAvailability();
@@ -2590,10 +2567,231 @@ public partial class LibraryWindow : Window
                 EnhanceActionNoteText.Text = "Finished work is being prepared for enabled libraries.";
             }
             await SynchronizeEnabledLocationsAsync();
-            RefreshEnhance();
-            if (makeNormalMaps) StartNormalMaps();
+            if (_enhancementRunTotal == 0) await RefreshSelectionSummariesAsync();
+            else RefreshEnhance();
+        }
+        if (_isClosing)
+        {
+            return;
+        }
+        if (makeNormalMaps || _normalMapsWaiting) StartNormalMaps();
+        if (runError is not null)
+        {
+            ShowError("Enhancement stopped",
+                FriendlyEnhancementFailure(runError) + "\n\nFinished files are saved. Start again to continue with the rest.");
         }
     }
+
+    /// <summary>Runs the queue batch by batch. A crash fails its own batch and the run goes on with the next;
+    /// three crashed batches in a row end it. Finished is false when files are left because the run stopped.</summary>
+    private async Task<(bool Finished, string? Error)> RunQueuedEnhancementsAsync(
+        EnhancementQueueSummary queue,
+        EnhancementCompatibilitySession compatibility,
+        CancellationToken cancellationToken)
+    {
+        var gpuWorkloadMode = _library.GpuWorkloadMode;
+        _gpuWorkloadControlPath = CreateGpuWorkloadControl(gpuWorkloadMode);
+        _stopAfterCurrentDatControlPath = CreateStopAfterCurrentDatControlPath();
+        _activeGpuWorkloadMode = gpuWorkloadMode;
+        _stopAfterCurrentDatRequested = false;
+        _finalizingGracefulStop = false;
+        _stopImmediatelyRequested = false;
+        RefreshInstallationActionAvailability();
+        RefreshGames();
+        _enhancementStopwatch.Restart();
+        _enhancementStage = "Starting enhancement";
+        _enhancementCompletedThisRun = 0;
+        _enhancementRunTotal = queue.QueuedSourceCount;
+        _enhancementSelectionTotal = queue.SelectedSourceCount;
+        _enhancementStartingReusable = queue.ReusableSourceCount;
+        _enhancementEstimateSampleCompleted = 0;
+        _enhancementEstimateSampleElapsed = TimeSpan.Zero;
+        _enhancementTimeEstimator = new RollingBatchTimeEstimator(
+            Math.Min(EnhancementEstimateSampleSize, _enhancementRunTotal),
+            Math.Min(EnhancementEstimateSampleSize, _enhancementRunTotal),
+            TimeSpan.Zero);
+        _enhancementTimeEstimator.Estimate(TimeSpan.Zero, 0, _enhancementRunTotal);
+        _enhancementEstimatedFinishAt = null;
+        _enhancementCurrentStepStartedAt = DateTimeOffset.UtcNow;
+        _enhancementCurrentStepKey = "starting";
+        _enhancementUiTimer.Start();
+        RunEnhancementButton.IsEnabled = false;
+        RunEnhancementButton.Visibility = Visibility.Collapsed;
+        DiscardPendingEnhancementButton.Visibility = Visibility.Collapsed;
+        SelectMoreContentButton.Visibility = Visibility.Collapsed;
+        ReturnToLibrariesButton.Visibility = Visibility.Collapsed;
+        CancelEnhancementButton.IsEnabled = true;
+        CancelEnhancementButton.Visibility = Visibility.Visible;
+        EnhanceFailurePanel.Visibility = Visibility.Collapsed;
+        EnhanceCurrentDatPanel.Visibility = Visibility.Visible;
+        EnhanceActionNoteText.Text = RunningEnhancementActionNote();
+        var totalSelected = queue.SelectedSourceCount;
+        EnhanceProgress.Maximum = Math.Max(1, totalSelected);
+        EnhanceProgress.Value = Math.Min(EnhanceProgress.Maximum, _enhancementStartingReusable);
+        EnhanceCurrentProgress.Value = 0;
+        _enhancementCurrentProgressPhase = "starting";
+        _enhancementCurrentStepKey = "starting";
+        _enhancementCurrentStepStartedAt = DateTimeOffset.UtcNow;
+        EnhanceCurrentStatusText.Text = "Preparing files for enhancement";
+        EnhanceCurrentActivityText.Text = "Starting now";
+        RefreshRunningEnhancementStatus();
+        // The run works off the UI thread, so it needs its own library handle: one handle can't serve two threads.
+        var libraryRoot = _library.Root;
+        using var runLibrary = await Task.Run(() => OpenLibrary(libraryRoot), cancellationToken);
+        var runner = new CumulativeEnhancementRunner(runLibrary, _pythonWorker, compatibility);
+        var processingSession = _pythonWorker.BeginEnhancementProcessSession();
+        var crashedInARow = 0;
+        try
+        {
+            while (true)
+            {
+                var batchStartedAt = _enhancementStopwatch.Elapsed;
+                var progressActive = true;
+                EnhanceProgress.IsIndeterminate = false;
+                var progress = new Progress<LibraryProgress>(value =>
+                {
+                    if (!progressActive)
+                    {
+                        return;
+                    }
+                    ApplyEnhancementProgress(value);
+                    EnhanceProgress.Value = Math.Min(
+                        EnhanceProgress.Maximum,
+                        _enhancementStartingReusable + _enhancementCompletedThisRun);
+                    RefreshRunningEnhancementStatus();
+                });
+                var gpuControlPath = _gpuWorkloadControlPath;
+                var stopControlPath = _stopAfterCurrentDatControlPath;
+                CumulativeEnhancementBatchResult result;
+                try
+                {
+                    result = await Task.Run(() => runner.RunNextBatchAsync(
+                        EnhancementBatchSize, progress, cancellationToken, gpuWorkloadMode,
+                        gpuControlPath, stopControlPath));
+                }
+                finally
+                {
+                    progressActive = false;
+                }
+                _enhancementCompletedThisRun += result.Completed;
+                var representativeCompleted = Math.Min(result.Completed, result.NewGpuDatCount);
+                if (representativeCompleted > 0)
+                {
+                    _enhancementEstimateSampleCompleted += representativeCompleted;
+                    _enhancementEstimateSampleElapsed += _enhancementStopwatch.Elapsed - batchStartedAt;
+                }
+                UpdateEnhancementEstimate();
+                // Counted here; the real numbers are read once, when the run ends.
+                _supportedLibraryProgress = _supportedLibraryProgress with
+                {
+                    FinishedPathCount = Math.Min(
+                        _supportedLibraryProgress.PathCount,
+                        _supportedLibraryProgress.FinishedPathCount + result.Completed),
+                };
+                RefreshSelectSummary(BrowseSummary(), queue.RecipeId);
+                EnhanceProgress.Value = Math.Min(
+                    EnhanceProgress.Maximum,
+                    _enhancementStartingReusable + _enhancementCompletedThisRun);
+                var newFiles = $"{_enhancementCompletedThisRun:N0} new file{(_enhancementCompletedThisRun == 1 ? string.Empty : "s")}";
+                if (result.StoppedAfterCurrentDat)
+                {
+                    _enhancementIdleStatus =
+                        $"Stopped after the current file. {newFiles} finalized; remaining work can be resumed.";
+                    EnhanceStatusText.Text = _enhancementIdleStatus;
+                    return (false, result.CrashError);
+                }
+                crashedInARow = result.CrashError is null ? 0 : crashedInARow + 1;
+                if (result.CrashError is not null)
+                {
+                    RecordDiagnostic("enhancement-crash", result.CrashError);
+                }
+                if (result.StopRun || crashedInARow == 3 && result.Queue.QueuedSourceCount > 0)
+                {
+                    _enhancementIdleStatus =
+                        $"Stopped because enhancement could not continue. {newFiles} finalized; remaining work can be resumed.";
+                    EnhanceStatusText.Text = _enhancementIdleStatus;
+                    return (false, result.CrashError ?? "Enhancement could not continue.");
+                }
+                if (result.Attempted == 0 || result.Queue.QueuedSourceCount == 0)
+                {
+                    _enhancementIdleStatus = result.Queue.FailedSourceCount == 0
+                        ? $"Finished {newFiles} in {FriendlyDuration(_enhancementStopwatch.Elapsed)}."
+                        : $"Finished {_enhancementCompletedThisRun:N0}; {result.Queue.FailedSourceCount:N0} could not be enhanced. Details were saved for repair.";
+                    EnhanceStatusText.Text = _enhancementIdleStatus;
+                    if (result.Queue.FailedSourceCount == 0)
+                    {
+                        _enhancementCompletionReceipt = new EnhancementCompletionReceipt(
+                            _enhancementSelectionTotal,
+                            _enhancementCompletedThisRun,
+                            _enhancementStartingReusable,
+                            queue.RecipeId,
+                            _enhancementStopwatch.Elapsed);
+                        _enhancementCompletionPresentation = EnhancementCompletionPresentation.Preparing;
+                        _library.ClearLogicalSelections();
+                    }
+                    return (true, result.CrashError);
+                }
+                if (result.CrashError is not null)
+                {
+                    // Never reuse a Python process a crash may have left behind.
+                    await processingSession.DisposeAsync();
+                    processingSession = _pythonWorker.BeginEnhancementProcessSession();
+                }
+            }
+        }
+        finally
+        {
+            await processingSession.DisposeAsync();
+        }
+    }
+
+    /// <summary>A batch that was cut short returns no count, but the files it finished are saved and off the queue.</summary>
+    private void CountFilesFinishedBeforeStop()
+    {
+        if (_enhancementRunTotal == 0)
+        {
+            return;
+        }
+        var pending = _library.PendingEnhancementQueue();
+        _enhancementCompletedThisRun = Math.Max(_enhancementCompletedThisRun,
+            _enhancementRunTotal - pending.QueuedSourceCount - pending.FailedSourceCount);
+    }
+
+    private bool ConfirmFreeSpace()
+    {
+        long free;
+        string drive;
+        try
+        {
+            drive = Path.GetPathRoot(_library.Root)!;
+            free = new DriveInfo(drive).AvailableFreeSpace;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // A network folder has no drive to ask; enhancement reports a full disk itself.
+            return true;
+        }
+        return free >= 10L * 1024 * 1024 * 1024 || FoundryMessageWindow.Confirm(this,
+            "Low disk space",
+            $"Only {FriendlyByteSize(free)} is free on {drive}. Enhancement needs room for its working files and the new " +
+            "textures, and stops if the drive fills up. Files it has finished stay saved.\n\n" +
+            "To make room, choose Clear processing cache in Options.",
+            "Enhance anyway",
+            FoundryMessageKind.Information);
+    }
+
+    /// <summary>Keeps the PC from sleeping during Enhance and normal-map runs; the display still may. Windows ties
+    /// this to the calling thread, so only the UI thread calls it.</summary>
+    private void RefreshKeepAwake()
+    {
+        const uint continuous = 0x80000000, systemRequired = 0x00000001;
+        _ = SetThreadExecutionState(_enhancementCancellation is not null || _normalMapCancellation is not null
+            ? continuous | systemRequired
+            : continuous);
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint flags);
 
     private static IReadOnlyList<ReadyLauncherEndpoint> ReadyLauncherEndpoints(
         FederatedLibrary library,
@@ -2638,7 +2836,8 @@ public partial class LibraryWindow : Window
         }
     }
 
-    private async Task DetachReplacedLauncherConnectionAsync(
+    /// <summary>False when the person chose to keep the old connection.</summary>
+    private async Task<bool> DetachReplacedLauncherConnectionAsync(
         GameLocation location,
         LauncherKind kind,
         string replacementRoot)
@@ -2649,34 +2848,50 @@ public partial class LibraryWindow : Window
         if (sameKind.Length != 1 ||
             sameKind[0].LauncherRoot.Equals(replacementRoot, StringComparison.OrdinalIgnoreCase))
         {
-            return;
+            return true;
         }
 
-        var libraryViewRoot = _library.ViewRoot;
-        await Task.Run(() =>
-        {
-            var plan = _attachmentService.PreflightLauncherDetach(libraryViewRoot,
-            [
-                new LauncherDetachRequest(
-                    location.Id, location.DisplayName, location.GameRoot, sameKind[0]),
-            ]);
-            _attachmentService.DetachLauncherConnections(plan);
-        }, _lifetime.Token);
+        return await DetachLaunchersAsync(
+            [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, sameKind[0])]) is not null;
     }
 
-    private static int DetachAllLauncherEndpoints(
-        FederatedLibrary library,
-        FederatedAttachmentService attachmentService,
-        string locationId,
-        string locationName,
-        string gameRoot)
-    {
-        var requests = library.LauncherConnections(locationId)
-            .Select(connection => new LauncherDetachRequest(
-                locationId, locationName, gameRoot, connection))
+    private IReadOnlyList<LauncherDetachRequest> LauncherDetachRequests(LocationCard game) =>
+        _library.LauncherConnections(game.Id)
+            .Select(connection => new LauncherDetachRequest(game.Id, game.DisplayName, game.GameRoot, connection))
             .ToArray();
-        var plan = attachmentService.PreflightLauncherDetach(library.ViewRoot, requests);
-        return attachmentService.DetachLauncherConnections(plan);
+
+    /// <summary>Takes Texture Foundry's links out of these launchers, off the UI thread. Where XIPivot can't be read
+    /// it asks before leaving them behind; null when the person says no, with nothing changed.</summary>
+    private async Task<int?> DetachLaunchersAsync(IReadOnlyList<LauncherDetachRequest> requests, bool resetting = false)
+    {
+        var viewRoot = _library.ViewRoot;
+        Task<int> Detach(bool forgetUnavailable) => Task.Run(() =>
+        {
+            var plan = _attachmentService.PreflightLauncherDetach(viewRoot, requests,
+                replaceOtherFoundry: !resetting, skipOtherFoundry: resetting, forgetUnavailable: forgetUnavailable);
+            return _attachmentService.DetachLauncherConnections(plan);
+        }, _lifetime.Token);
+        try
+        {
+            return await Detach(forgetUnavailable: false);
+        }
+        catch (LauncherCleanupBlockedException error) when (error.CanForget)
+        {
+            var unreadable = requests.Where(request => !LauncherIntegration.Inspect(request.Connection).IsReady)
+                .Select(request => $"{request.LocationName} · {LauncherIntegration.DisplayName(request.Connection.Kind)}: " +
+                                   request.Connection.LauncherRoot);
+            if (!FoundryMessageWindow.Confirm(this,
+                    "XIPivot can't be read",
+                    "Texture Foundry can't read XIPivot here, so it can't take its links out:\n\n" +
+                    string.Join("\n", unreadable) +
+                    "\n\nContinue anyway? Items named \"Texture Foundry\" may stay behind in XIPivot's DATs folder and " +
+                    "settings. You can delete those items yourself. No game files are changed.",
+                    "Continue anyway"))
+            {
+                return null;
+            }
+            return await Detach(forgetUnavailable: true);
+        }
     }
 
     private bool TryChooseRequiredGameRoot(out string gameRoot)
@@ -2805,7 +3020,10 @@ public partial class LibraryWindow : Window
                 throw new InvalidOperationException(
                     $"This launcher appears to use a different FFXI installation: {foundRoots[0]}");
             }
-            await DetachReplacedLauncherConnectionAsync(location, launcher.Kind, root);
+            if (!await DetachReplacedLauncherConnectionAsync(location, launcher.Kind, root))
+            {
+                return;
+            }
             _library.AddLauncherConnection(location.Id, launcher.Kind, root);
             _launcherNotices.Remove(launcher.ConnectionId);
             _installationStateRevision++;
@@ -2849,15 +3067,11 @@ public partial class LibraryWindow : Window
             SetInstallationWork(true);
             var connection = _library.LauncherConnections(location.Id)
                 .Single(item => item.Id == launcher.ConnectionId);
-            await Task.Run(() =>
+            if (await DetachLaunchersAsync(
+                    [new LauncherDetachRequest(location.Id, location.DisplayName, location.GameRoot, connection)]) is null)
             {
-                var plan = _attachmentService.PreflightLauncherDetach(_library.ViewRoot,
-                [
-                    new LauncherDetachRequest(
-                        location.Id, location.DisplayName, location.GameRoot, connection),
-                ]);
-                _attachmentService.DetachLauncherConnections(plan);
-            });
+                return;
+            }
             _library.RemoveLauncherConnection(launcher.ConnectionId);
             _launcherNotices.Remove(launcher.ConnectionId);
             _installationStateRevision++;
@@ -2922,7 +3136,7 @@ public partial class LibraryWindow : Window
                 var current = library.CurrentPackGenerationRoot(location.Id) ??
                               throw new InvalidOperationException("The enhanced texture pack is unavailable.");
                 service.Attach(location.Id, location.DisplayName, location.GameRoot, current,
-                    diagnostic.Endpoint!, activate: true);
+                    diagnostic.Endpoint!, activate: true, replaceOtherFoundry: true);
                 return InspectLocationRuntime(library, service, currentLocation);
             }, _lifetime.Token);
             _launcherNotices.Remove(launcher.ConnectionId);
@@ -3018,7 +3232,15 @@ public partial class LibraryWindow : Window
                 ShowError("Enhancement could not be stopped safely", "The run control file is unavailable.");
                 return;
             }
-            WriteStopAfterCurrentDatControl(_stopAfterCurrentDatControlPath);
+            try
+            {
+                WriteStopAfterCurrentDatControl(_stopAfterCurrentDatControlPath);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                ShowError("Enhancement could not be stopped after this file", error);
+                return;
+            }
             _stopAfterCurrentDatRequested = true;
             EnhanceActionNoteText.Text = RunningEnhancementActionNote();
             RefreshEnhance();
@@ -3048,8 +3270,14 @@ public partial class LibraryWindow : Window
             RefreshEnhance();
             return;
         }
-        _library.DiscardPendingEnhancements();
-        _library.ClearLogicalSelections();
+        if (!TryChangeLibrary(() =>
+            {
+                _library.DiscardPendingEnhancements();
+                _library.ClearLogicalSelections();
+            }))
+        {
+            return;
+        }
         ResetEnhancementOutcome();
         _ = RefreshSelectionSummariesAsync();
         ShowPage(ChoosePage, ChooseNav);
@@ -3058,8 +3286,11 @@ public partial class LibraryWindow : Window
 
     private void SelectMoreContentButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!TryChangeLibrary(_library.ClearLogicalSelections))
+        {
+            return;
+        }
         ResetEnhancementOutcome();
-        _library.ClearLogicalSelections();
         _ = RefreshSelectionSummariesAsync();
         ShowPage(ChoosePage, ChooseNav);
     }
@@ -3220,23 +3451,24 @@ public partial class LibraryWindow : Window
             const string resetStatus = "Detaching Texture Foundry packs and removing enhanced textures";
             GamesSummaryText.Text = resetStatus;
             SetOptionsActivity(resetStatus);
+            if (CumulativeBatchWorkspace.HasActiveBatch(_library.Root))
+            {
+                throw new InvalidOperationException(
+                    "Stop or finish the current enhancement before resetting enhanced textures.");
+            }
+            var requests = _library.Locations().SelectMany(location => _library.LauncherConnections(location.Id)
+                    .Select(connection => new LauncherDetachRequest(
+                        location.Id, location.DisplayName, location.GameRoot, connection)))
+                .ToArray();
+            if (await DetachLaunchersAsync(requests, resetting: true) is not { } detached)
+            {
+                SetOptionsActivity("Nothing was reset.");
+                return;
+            }
             var report = await Task.Run(() =>
             {
                 using var library = OpenLibrary(_library.Root);
-                if (CumulativeBatchWorkspace.HasActiveBatch(library.Root))
-                {
-                    throw new InvalidOperationException(
-                        "Stop or finish the current enhancement before resetting enhanced textures.");
-                }
-                var attachmentService = new FederatedAttachmentService();
-                var locations = library.Locations();
-                var requests = locations.SelectMany(location => library.LauncherConnections(location.Id)
-                        .Select(connection => new LauncherDetachRequest(
-                            location.Id, location.DisplayName, location.GameRoot, connection)))
-                    .ToArray();
-                var plan = attachmentService.PreflightLauncherDetach(library.ViewRoot, requests);
-                var detached = attachmentService.DetachLauncherConnections(plan);
-                return (Report: library.ResetAllGeneratedTextures(_projectRoot), Detached: detached);
+                return library.ResetAllGeneratedTextures(_projectRoot);
             }, _lifetime.Token);
             foreach (var location in _library.Locations())
             {
@@ -3246,14 +3478,14 @@ public partial class LibraryWindow : Window
             _locationTextureCounts = new Dictionary<string, int>(StringComparer.Ordinal);
             InvalidatePacks();
             await RefreshBrowseAsync(refreshEvidence: true);
-            _gamesCountSummary = $"Fresh start complete · removed {report.Report.BuiltDatCount:N0} saved enhanced texture" +
-                                 (report.Report.BuiltDatCount == 1 ? string.Empty : "s") +
-                                 $" and detached {report.Detached:N0} Texture Foundry pack" +
-                                 (report.Detached == 1 ? "." : "s.") +
-                                 (report.Report.DeferredCleanupCount == 0
+            _gamesCountSummary = $"Fresh start complete · removed {report.BuiltDatCount:N0} saved enhanced texture" +
+                                 (report.BuiltDatCount == 1 ? string.Empty : "s") +
+                                 $" and detached {detached:N0} Texture Foundry pack" +
+                                 (detached == 1 ? "." : "s.") +
+                                 (report.DeferredCleanupCount == 0
                                      ? string.Empty
-                                     : $" {report.Report.DeferredCleanupCount:N0} locked cleanup item" +
-                                       (report.Report.DeferredCleanupCount == 1 ? " remains." : "s remain."));
+                                     : $" {report.DeferredCleanupCount:N0} locked cleanup item" +
+                                       (report.DeferredCleanupCount == 1 ? " remains." : "s remain."));
             SetOptionsActivity(_gamesCountSummary);
             RefreshGames();
             var selectionPreview = RefreshChoose();
@@ -3354,6 +3586,10 @@ public partial class LibraryWindow : Window
         }
         if (xipivotOperation && !IsCleanupPreflightAggregate(error))
         {
+            if (ExceptionChain(error).OfType<OtherTextureFoundryLinkException>().FirstOrDefault() is { } otherFoundry)
+            {
+                return otherFoundry.Message;
+            }
             if (IsXipivotConfigurationLock(error))
             {
                 return "XIPivot's configuration is in use by another program. Close FFXI, its launcher, and any other " +
@@ -3368,8 +3604,8 @@ public partial class LibraryWindow : Window
             if (IsXipivotCollision(error))
             {
                 return "XIPivot's Texture Foundry pack path is already being used by another folder or link. Close any " +
-                       "other Texture Foundry workspace using this launcher, or move or rename the conflicting item, " +
-                       "then retry. Your saved enhanced textures are safe.";
+                       "other Texture Foundry workspace using this launcher, or move the \"Texture Foundry\" item out of " +
+                       "XIPivot's DATs folder, then retry. Your saved enhanced textures are safe.";
             }
             if (IsXipivotVerificationFailure(error))
             {
@@ -3380,7 +3616,7 @@ public partial class LibraryWindow : Window
         }
         return error switch
         {
-            FileNotFoundException =>
+            FileNotFoundException when xipivotOperation =>
                 "XIPivot is not set up. Enable it in this game's launcher, or open the official XIPivot project page for setup instructions.",
             InvalidDataException when error.Message.Contains("FTABLE.DAT/VTABLE.DAT", StringComparison.OrdinalIgnoreCase) =>
                 "No FFXI installation was detected in that folder. Choose the FINAL FANTASY XI folder, " +
@@ -3553,6 +3789,8 @@ public partial class LibraryWindow : Window
             return "Windows could not start the selected AMD graphics adapter. Update its graphics driver and retry; finished files are safe.";
         }
         if (error.Contains("no space", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("not enough space", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("disk is full", StringComparison.OrdinalIgnoreCase) ||
             error.Contains("disk full", StringComparison.OrdinalIgnoreCase))
         {
             return "The working drive ran out of free space. Free some space and retry; finished files are safe.";
@@ -4226,26 +4464,55 @@ public partial class LibraryWindow : Window
                 .GetAwaiter().GetResult();
         }, cancellationToken);
 
+    /// <summary>Checks every enabled game. One that can't be checked gets the reason on its card and the others go on;
+    /// this throws only when none could be.</summary>
     private async Task ReconcileConfiguredInstallationsAsync(CancellationToken cancellationToken)
     {
-        var locations = _library.Locations().ToArray();
+        var locations = _library.Locations().Where(item => item.Enabled).ToArray();
+        _locationCheckProblems.Clear();
+        Exception? firstError = null;
         for (var index = 0; index < locations.Length; index++)
         {
             var location = locations[index];
             var label = $"{location.DisplayName} ({index + 1:N0}/{locations.Length:N0})";
             GamesSummaryText.Text = $"Checking {label}";
             var timer = Stopwatch.StartNew();
-            await ReconcileInstallationInBackgroundAsync(
-                new InstallationReconciliationTarget(location.Id, location.DisplayName, location.GameRoot),
-                new Progress<LibraryProgress>(value => GamesSummaryText.Text = $"{label} · {value.Message}"),
-                cancellationToken);
+            try
+            {
+                await ReconcileInstallationInBackgroundAsync(
+                    new InstallationReconciliationTarget(
+                        location.Id, location.DisplayName, ExistingGameRoot(location.GameRoot)),
+                    new Progress<LibraryProgress>(value => GamesSummaryText.Text = $"{label} · {value.Message}"),
+                    cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                RecordNonFatalError("installation-check", error);
+                firstError ??= error;
+                _locationCheckProblems[location.Id] = error is DirectoryNotFoundException
+                    ? FriendlyInstallError(error)
+                    : $"This game could not be checked: {FriendlyInstallError(error)}";
+            }
             RecordDiagnostic("startup-reconciliation",
                 $"location={location.Id} elapsed_ms={timer.ElapsedMilliseconds}");
+        }
+        // The reason shows only on an open card.
+        _expandedLocationId = _locationCheckProblems.Keys.FirstOrDefault() ?? _expandedLocationId;
+        if (firstError is not null && _locationCheckProblems.Count == locations.Length)
+        {
+            throw new InvalidOperationException(string.Join("\n\n", locations.Select(location =>
+                $"{location.DisplayName}: {_locationCheckProblems[location.Id]}")), firstError);
         }
         _completionSummaryReady = false;
         _supportedLibraryProgressReady = false;
         RefreshChoose();
     }
+
+    private static string ExistingGameRoot(string gameRoot) => Directory.Exists(gameRoot)
+        ? gameRoot
+        : throw new DirectoryNotFoundException(
+            $"The game folder is missing: {gameRoot}. If it moved, use Change folder. Otherwise you can disable or remove " +
+            "this game. Your saved enhanced textures are safe.");
 
     private async Task RefreshInstallationDiagnosticsAsync(long expectedRevision)
     {
@@ -4274,6 +4541,7 @@ public partial class LibraryWindow : Window
     {
         _installationWorkRunning = running;
         var workflowAvailable = _startupState == StartupState.Ready && !running;
+        workflowAvailable &= !_packOperationRunning;
         ChooseNav.IsEnabled = workflowAvailable;
         LookNav.IsEnabled = workflowAvailable;
         EnhanceNav.IsEnabled = workflowAvailable;
@@ -4313,7 +4581,7 @@ public partial class LibraryWindow : Window
 
     private void RefreshInstallationActionAvailability()
     {
-        var idle = !_startupCatalogWorkRunning && !_installationWorkRunning;
+        var idle = !_startupCatalogWorkRunning && !_installationWorkRunning && !_packOperationRunning;
         var enhancementIdle = _enhancementCancellation is null;
         var locations = _library.Locations();
         var hasEnabledLocations = locations.Any(location => location.Enabled);
@@ -4322,7 +4590,8 @@ public partial class LibraryWindow : Window
         ReadyAddGameButton.IsEnabled = idle && enhancementIdle;
         LoadFailedAddGameButton.IsEnabled = idle && enhancementIdle;
         FirstLibraryAddGameButton.IsEnabled = idle && enhancementIdle;
-        DeepVerifyButton.IsEnabled = idle;
+        // It locks the Enhance page while it runs, and with it the Stop button.
+        DeepVerifyButton.IsEnabled = idle && enhancementIdle;
         ResetGeneratedButton.IsEnabled = idle && enhancementIdle;
         ClearReusableCacheButton.IsEnabled = idle && enhancementIdle && _reusableCacheHasData;
     }
@@ -4416,7 +4685,8 @@ public partial class LibraryWindow : Window
         int TextureCount,
         LocationRuntimeState RuntimeState,
         Exception? Error,
-        IReadOnlyList<LauncherSyncFailure> LauncherFailures);
+        IReadOnlyList<LauncherSyncFailure> LauncherFailures,
+        int DamagedTextures = 0);
     private sealed record LauncherSyncFailure(string ConnectionId, LauncherKind Kind, Exception Error);
     private sealed record LauncherNotice(string Message, bool RetryAllowed = false);
     private sealed record ReadyLauncherEndpoint(

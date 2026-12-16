@@ -116,12 +116,11 @@ public sealed partial class FederatedLibrary
         var previousCatalogPath = existing is null ? null : PreviousCatalogImportPath(existing.Id);
         string? publishedCatalogPath = null;
         var catalogNeedsPublication = true;
-        DatCatalog catalog;
+        DatCatalog? catalog = null;
         if (existing is not null && canReuseInventory &&
             CurrentCatalogImportPath(existing.Id, prepared.SourceFingerprint) is { } currentPath &&
             catalogProvider.IsCurrent(currentPath, inventory.TableFingerprint))
         {
-            catalog = await Task.Run(() => DatCatalog.Load(currentPath, root), cancellationToken);
             publishedCatalogPath = currentPath;
             catalogNeedsPublication = false;
             progress?.Report(new LibraryProgress("catalog", 1, 1, $"Reused {displayName}'s current texture catalog."));
@@ -144,11 +143,11 @@ public sealed partial class FederatedLibrary
             }
         }
 
-        var activePaths = prepared.Rows
+        // A current catalog is already in the database; reading its 68 MB again takes about a second per game.
+        var projection = catalog is null ? default : BuildScopedLogicalCatalog(catalog, prepared.Rows
             .Where(row => row.Exists && row.Sha256 is not null)
             .Select(row => row.RelativePath)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var (nodes, memberships) = BuildScopedLogicalCatalog(catalog, activePaths);
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
         var tempTable = $"candidate_inventory_{Guid.NewGuid():N}";
         var insertedRows = 0;
         var deletedRows = 0;
@@ -229,7 +228,7 @@ public sealed partial class FederatedLibrary
 
                     if (catalogNeedsPublication)
                     {
-                        ReplaceScopedLogicalCatalog(transaction, locationId, nodes, memberships,
+                        ReplaceScopedLogicalCatalog(transaction, locationId, projection.Nodes, projection.Memberships,
                             prepared.SourceFingerprint, publishedCatalogPath);
                     }
                     ExecuteInTransaction(transaction, """

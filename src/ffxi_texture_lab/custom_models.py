@@ -375,11 +375,13 @@ class CustomModelRegistry:
         return expected
 
     def _health(self, record: dict[str, Any]) -> tuple[str, str | None, Path]:
+        from .upscale import model_sha256
+
         path = self._path_for_record(record)
         if not path.is_file():
             return "missing", "The managed model file is missing.", path
         try:
-            actual = _sha256(path)
+            actual = model_sha256(path)
         except OSError as error:
             return "unreadable", str(error), path
         if actual != record.get("content_sha256"):

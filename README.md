@@ -7,9 +7,9 @@ into texture packs that load through [XIPivot](https://github.com/HealsCodes/XIP
 zones, characters and gear you care about, choose how you want them to look, and play. Your
 original game files are never changed, and you can go back to the original textures at any time.
 
-### [⬇ Download Texture Foundry 1.1.1](https://github.com/KraturLabs/Texture-Foundry/releases/latest)
+### [⬇ Download the latest version of Texture Foundry](https://github.com/KraturLabs/Texture-Foundry/releases/latest)
 
-For Windows 11 with an NVIDIA graphics card, or an AMD one as a preview (new in 1.1.0). See
+For Windows 11 with an NVIDIA graphics card, or an AMD one as a preview. See
 [Requirements](#requirements) and [Install](#install), or [Updating](#updating-from-an-earlier-version) if
 you already use it.
 
@@ -35,7 +35,7 @@ you already use it.
 
 - Windows 11, 64-bit
 - A graphics card with a current driver:
-  - **NVIDIA:** enhancement runs on CUDA. 8 GB of video memory or more is recommended, and the
+  - **NVIDIA:** enhancement runs on CUDA and needs driver 580 or newer. 8 GB of video memory or more is recommended, and the
     Enhance page tells you if your card is too small for any of the game's textures.
     Cards older than the RTX 20 / GTX 16 series (GTX 900 and 1000, Titan V) are too old for the CUDA
     build, so setup gives them the DirectML path below instead.
@@ -46,8 +46,9 @@ you already use it.
     the game's textures (mostly 512×512 ones) stay original; the Enhance page tells you how many.
     Processor graphics work but are much slower.
   - Other DirectX 12 cards, such as Intel, use the AMD path but haven't been tested.
-- Free space for the one-time setup download (about 3 GB for NVIDIA, under 1 GB for other cards),
-  plus room for your enhanced textures (4x uses the most)
+- About 10 GB free on your C: drive during setup for NVIDIA cards, less for others. The runtime goes
+  there (about 3 GB installed for NVIDIA), wherever you put Texture Foundry itself
+- Room for your enhanced textures in the Texture Foundry folder (4x uses the most)
 - An installed copy of FFXI
 - [XIPivot](https://github.com/HealsCodes/XIPivot) for Ashita or Windower, to see the textures in game
 
@@ -58,6 +59,7 @@ Python, .NET and the upscaling models come with the download; you don't need to 
 1. Download the latest zip from the [Releases page](https://github.com/KraturLabs/Texture-Foundry/releases/latest).
 2. Extract the whole folder somewhere permanent, for example `C:\Games\Texture Foundry`. Keep the
    path short (100 characters at most) and keep the folder: your enhanced textures live inside it.
+   Don't use `Program Files`: Windows doesn't let apps save files there.
 3. With an Internet connection, double-click **Install FFXI Texture Foundry.cmd**. It finds your
    graphics card, downloads the runtime for it (the NVIDIA/CUDA runtime is about 3 GB) and creates a
    desktop shortcut. On other cards it also converts the built-in models for DirectML, which takes a
@@ -69,8 +71,8 @@ Texture Foundry isn't code-signed, so Windows may warn you when you start the in
 Warning", click **Run**. The installer then marks its own files as trusted, so the app opens from the
 desktop without these warnings.
 
-If setup reports a problem, fix it and run the installer again. It only rebuilds its own runtime
-and never touches your enhanced textures.
+If setup reports a problem, fix it and run the installer again. It repairs its own runtime, downloads
+missing or damaged models again, and never touches your enhanced textures.
 
 ### Updating from an earlier version
 
@@ -80,8 +82,8 @@ starting a new one:
 1. Close Texture Foundry.
 2. Extract the new zip anywhere, open the folder inside it, select everything and copy it into your
    existing Texture Foundry folder. Choose **Replace the files in the destination**.
-3. Double-click **Install FFXI Texture Foundry.cmd** again. It sets up the new version's runtime; your
-   Library, packs and XIPivot connections stay as they are.
+3. Double-click **Install FFXI Texture Foundry.cmd** there again. It downloads the big runtime again
+   only when that changed; your Library, packs and XIPivot connections stay as they are.
 
 ## How to use it
 

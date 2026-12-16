@@ -55,12 +55,12 @@ def capacity(total: int, textures: Iterable[dict], engine: str = "cuda") -> dict
     """
     budget = allocator_limit_bytes(max(0, total - OTHER_PROGRAMS_BYTES), total, 0)
     enhance_budget = budget - BUILT_IN_WEIGHTS_BYTES
+    normal_budget = budget - MODEL_BYTES
     enhance_per_pixel, normal_per_pixel = TYPICAL_RESERVED_BYTES_PER_PIXEL, PASS_BYTES_PER_PIXEL
     if engine == "directml":
         enhance_budget = total - DIRECTML_FIXED_BYTES
         enhance_per_pixel = DIRECTML_BYTES_PER_PIXEL["DAT"]
         normal_budget, normal_per_pixel = total - DIRECTML_MODEL_BYTES, DIRECTML_PASS_BYTES_PER_PIXEL
-    normal_budget = budget - MODEL_BYTES
     enhance = 0
     normal = {scale: 0 for scale in SCALES}
     count = 0

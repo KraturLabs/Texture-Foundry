@@ -96,6 +96,8 @@ public sealed class InstallationReconciliationTests : IDisposable
             new InstallationReconciliationTarget(null, "Reuse", game), provider);
         var beforeMembership = Count(library.DatabasePath,
             "SELECT COUNT(*) FROM logical_location_path_membership WHERE location_id=$id;", added.LocationId);
+        // A current catalog is already in the database: loading the file again would fail here.
+        File.WriteAllText(Assert.Single(Directory.GetFiles(_root, "catalog-*.json")), "not read");
 
         var checkedAgain = await library.ReconcileInstallationAsync(
             new InstallationReconciliationTarget(added.LocationId, "Reuse", game), provider);

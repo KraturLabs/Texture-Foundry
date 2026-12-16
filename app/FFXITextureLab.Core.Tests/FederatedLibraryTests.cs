@@ -472,6 +472,25 @@ public sealed class FederatedLibraryTests : IDisposable
     }
 
     [Fact]
+    public void OpeningAnExistingLibraryAddsTheDeleteIndexes()
+    {
+        var root = Path.Combine(_root, "index-library");
+        string[] indexes = ["ix_active_built_recipes_variant", "ix_pack_membership_object", "ix_preferred_built_variants_variant"];
+        string database;
+        using (var library = new FederatedLibrary(root)) database = library.DatabasePath;
+        using var connection = new SqliteConnection($"Data Source={database};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = string.Concat(indexes.Select(name => $"DROP INDEX {name};"));
+        command.ExecuteNonQuery();
+
+        using var reopened = new FederatedLibrary(root);
+
+        command.CommandText = $"SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('{string.Join("','", indexes)}');";
+        Assert.Equal(3L, command.ExecuteScalar());
+    }
+
+    [Fact]
     public void FreshSchemaUsesOneCurrentInventoryWithoutGenerationsOrInventoryRevision()
     {
         using var library = new FederatedLibrary(Path.Combine(_root, "fresh-schema-library"));
@@ -977,7 +996,7 @@ public sealed class FederatedLibraryTests : IDisposable
     }
 
     [Fact]
-    public async Task ExpectedHashRejectsTamperedExistingObjectAfterVerificationCacheIsForgotten()
+    public async Task DamagedObjectIsReplacedByTheGoodBytes()
     {
         Directory.CreateDirectory(_root);
         var source = Path.Combine(_root, "tampered-output.dat");
@@ -989,8 +1008,8 @@ public sealed class FederatedLibraryTests : IDisposable
         await File.WriteAllBytesAsync(stored.Object.Path, [40, 30, 20, 10]);
         library.ForgetObjectVerifications();
 
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
-            library.PutObjectAsync(source, expected));
+        await library.PutObjectAsync(source, expected);
+        Assert.Equal(expected, FileHash.Sha256(stored.Object.Path));
     }
 
     [Fact]
@@ -1673,6 +1692,145 @@ public sealed class FederatedLibraryTests : IDisposable
         Assert.True(Assert.Single(library.LogicalNodes(effectsFamily.Id)).Selected);
         Assert.Equal(3, library.QueueSelectedEnhancements().QueuedSourceCount);
         Assert.Equal(3, library.NextEnhancementBatch().Count);
+    }
+
+    [Fact]
+    public async Task PackLeavesOutADamagedTextureUntilItIsMadeAgain()
+    {
+        var game = CreateGame("damaged", new Dictionary<int, (int Volume, int Folder, int File)> { [0] = (1, 1, 1) });
+        using var library = new FederatedLibrary(Path.Combine(_root, "damaged-library"));
+        var location = library.RegisterLocation("Damaged", game);
+        var goodFile = Path.Combine(_root, "good.dat");
+        var badFile = Path.Combine(_root, "bad.dat");
+        File.WriteAllBytes(goodFile, [1, 2, 3]);
+        File.WriteAllBytes(badFile, [4, 5, 6]);
+        var good = await library.PutObjectAsync(goodFile);
+        var bad = await library.PutObjectAsync(badFile);
+        var candidates = new[]
+        {
+            new PackViewCandidate(location.Id, "ROM/1/1.DAT", good.Sha256),
+            new PackViewCandidate(location.Id, "ROM/1/2.DAT", bad.Sha256),
+        };
+        var whole = await library.MaterializeLocationPackViewAsync(location.Id, candidates);
+        Assert.Equal(0, whole.DamagedTextureCount);
+        File.WriteAllBytes(bad.Path, [0, 0, 0, 0]);
+
+        var partial = await library.MaterializeLocationPackViewAsync(location.Id, candidates);
+        var folder = Path.Combine(partial.GenerationRoot, "Texture Lab - Damaged", "ROM", "1");
+        Assert.Equal(1, partial.DamagedTextureCount);
+        Assert.True(File.Exists(Path.Combine(folder, "1.DAT")));
+        Assert.False(File.Exists(Path.Combine(folder, "2.DAT")));
+        // Otherwise every synchronization would build the same pack again.
+        Assert.True(library.CurrentLocationPackMatchesCandidates(location.Id, candidates));
+
+        await library.PutObjectAsync(badFile);
+        Assert.False(library.CurrentLocationPackMatchesCandidates(location.Id, candidates));
+        var repaired = await library.MaterializeLocationPackViewAsync(location.Id, candidates);
+        Assert.Equal(0, repaired.DamagedTextureCount);
+        Assert.Equal([4, 5, 6], File.ReadAllBytes(
+            Path.Combine(repaired.GenerationRoot, "Texture Lab - Damaged", "ROM", "1", "2.DAT")));
+
+        // A power cut can leave the pointer full of zeros.
+        var pointer = Path.Combine(library.ViewRoot, "locations", location.Id, "current.json");
+        File.WriteAllBytes(pointer, new byte[200]);
+        Assert.Null(library.CurrentPackGenerationRoot(location.Id));
+        Assert.False(library.CurrentLocationPackMatchesCandidates(location.Id, candidates));
+        await library.MaterializeLocationPackViewAsync(location.Id, candidates);
+        Assert.True(library.CurrentLocationPackMatchesCandidates(location.Id, candidates));
+    }
+
+    [Fact]
+    public async Task CopiedLibraryUsesItsOwnPackAndRemovedGamesLeaveNone()
+    {
+        var game = CreateGame("copied", new Dictionary<int, (int Volume, int Folder, int File)> { [0] = (1, 1, 1) });
+        var originalRoot = Path.Combine(_root, "original-library");
+        var copyRoot = Path.Combine(_root, "copied-library");
+        string id;
+        string generation;
+        using (var library = new FederatedLibrary(originalRoot))
+        {
+            id = library.RegisterLocation("Copied", game).Id;
+            var file = Path.Combine(_root, "copied.dat");
+            File.WriteAllBytes(file, [1, 2, 3]);
+            var candidates = new[] { new PackViewCandidate(id, "ROM/1/1.DAT", (await library.PutObjectAsync(file)).Sha256) };
+            var first = await library.MaterializeLocationPackViewAsync(id, candidates);
+            await library.MaterializeLocationPackViewAsync(id, candidates);
+            generation = (await library.MaterializeLocationPackViewAsync(id, candidates)).GenerationRoot;
+            library.PruneSupersededLocationGenerations(id, generation);
+            Assert.False(Directory.Exists(first.GenerationRoot));
+            Assert.Equal((2L, 2L), PackRows(library));
+        }
+        foreach (var file in Directory.EnumerateFiles(originalRoot, "*", SearchOption.AllDirectories))
+        {
+            var copy = Path.Combine(copyRoot, Path.GetRelativePath(originalRoot, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.Copy(file, copy);
+        }
+
+        using var copied = new FederatedLibrary(copyRoot);
+        Assert.Equal(Path.Combine(copyRoot, Path.GetRelativePath(originalRoot, generation)),
+            copied.CurrentPackGenerationRoot(id));
+        copied.SetLocationEnabled(id, false);
+        copied.RemoveLocation(id);
+        Assert.False(Directory.Exists(Path.Combine(copied.ViewRoot, "generations", id)));
+        Assert.False(Directory.Exists(Path.Combine(copied.ViewRoot, "locations", id)));
+        Assert.Equal((0L, 0L), PackRows(copied));
+        Assert.True(Directory.Exists(generation));
+    }
+
+    private static (long Generations, long Members) PackRows(FederatedLibrary library)
+    {
+        using var connection = new SqliteConnection($"Data Source={library.DatabasePath};Pooling=False");
+        connection.Open();
+        long Count(string table)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT COUNT(*) FROM {table};";
+            return (long)command.ExecuteScalar()!;
+        }
+        return (Count("pack_generations"), Count("pack_membership"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedResetIsFinishedAtTheNextOpen(bool committed)
+    {
+        var root = FederatedLibrary.DefaultRoot(Path.Combine(_root, $"interrupted-{committed}"));
+        var game = CreateGame($"interrupted-game-{committed}",
+            new Dictionary<int, (int Volume, int Folder, int File)> { [0] = (1, 1, 1) });
+        var quarantine = Path.Combine(root, "reset-quarantine", Guid.NewGuid().ToString("N"));
+        string id;
+        string generation;
+        LibraryObject stored;
+        using (var library = new FederatedLibrary(root))
+        {
+            id = library.RegisterLocation("Interrupted", game).Id;
+            var file = Path.Combine(_root, "interrupted.dat");
+            File.WriteAllBytes(file, [1, 2, 3]);
+            stored = await library.PutObjectAsync(file);
+            generation = (await library.MaterializeLocationPackViewAsync(
+                id, [new PackViewCandidate(id, "ROM/1/1.DAT", stored.Sha256)])).GenerationRoot;
+            Directory.CreateDirectory(quarantine);
+            Directory.Move(library.ObjectRoot, Path.Combine(quarantine, "d-00"));
+            Directory.Move(Path.Combine(library.ViewRoot, "generations"), Path.Combine(quarantine, "d-01"));
+            Directory.Move(Path.Combine(library.ViewRoot, "locations"), Path.Combine(quarantine, "d-02"));
+            if (committed)
+            {
+                using var connection = new SqliteConnection($"Data Source={library.DatabasePath};Pooling=False");
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "DELETE FROM pack_membership; DELETE FROM pack_generations;";
+                command.ExecuteNonQuery();
+            }
+        }
+
+        using var reopened = new FederatedLibrary(root);
+
+        for (var wait = 0; committed && Directory.Exists(quarantine) && wait < 100; wait++) await Task.Delay(50);
+        Assert.False(Directory.Exists(quarantine));
+        Assert.Equal(!committed, File.Exists(stored.Path));
+        Assert.Equal(committed ? null : generation, reopened.CurrentPackGenerationRoot(id));
     }
 
     [Fact]
