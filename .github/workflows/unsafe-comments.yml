@@ -1,0 +1,39 @@
+name: Unsafe comments
+
+# Bots answer issues with a made-up fix that tells people to paste a command, which installs malware.
+# This removes such a comment and leaves a warning. People with write access or a merged change here are not checked.
+
+on:
+  issue_comment:   # on issues and pull requests
+    types: [created, edited]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  check:
+    name: Check the comment
+    if: ${{ !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.comment.author_association) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: node .github/scripts/unsafe-command.js
+      - name: Remove it and warn
+        if: steps.check.outputs.unsafe == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT: ${{ github.event.comment.id }}
+          ISSUE: ${{ github.event.issue.number }}
+          WARNING: |
+            **A comment here was removed automatically because it held a command that downloads and runs a program.**
+
+            Bots post these as fake fixes, and they install malware. If it reached you by email, please don't run it. If you already did, change your passwords from another device and do a full virus scan.
+
+            If your comment was removed by mistake, please post it again without the command.
+        run: |
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="$WARNING" --silent
