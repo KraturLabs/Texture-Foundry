@@ -91,40 +91,68 @@ MAX_IMPORT_SIDE = 16384   # a shared set is untrusted: nothing bigger is read
 VIEW_TYPES = ("normal", "height", "roughness", "metallic", "occlusion", "emissive", "color")
 VIEW_SUFFIXES = tuple(f" {view_type}.png" for view_type in VIEW_TYPES)
 
-README_TEXT = r"""Normal and height maps made by FFXI Texture Foundry (experimental).
+README_TEXT = r"""Normal and material maps — FFXI Texture Foundry (experimental)
 
-These are AI-made maps for FFXI's surface textures: zone models, ships, characters and gear. They are not
-hand corrected, so some will look off. Use them with any renderer or tool you like.
+These are the maps Texture Foundry has generated or imported for your FFXI textures.
+AI-generated maps are not hand corrected, so some may not look right.
 
-Folders: <game>\<source>\ROM\<folder>\<file>\ for each game, where <source> is "Texture Foundry"
-(your enhanced textures), another XIPivot pack such as NextHD, or "Original" (the game's own textures). A
-folder you added has its own <name>\ROM\... tree. Files are named "<block> <texture> normal.png" and
-"<block> <texture> height.png", after the texture's block number and name inside that DAT.
+IMPORTANT: Do not edit these files in place. They link to Texture Foundry's saved
+maps and this folder is rebuilt after each run. Copy any files you want to edit
+into a separate folder of your own.
 
-normal.png  RGB normal map, DirectX convention: red is +u (right), green is +v (down the texture), blue is
-            up out of the surface; flat is (128, 128, 255). Programs that use the OpenGL convention
-            (Blender, Godot, most OpenGL engines) expect green the other way round: invert the green
-            channel, or tick the "flip Y/green" option some programs have, or the bumps look inside out.
-height.png  16-bit grayscale height the normal map was made from, white = high. For parallax or
-            displacement effects.
+Using your own maps
 
-Maps Texture Foundry makes are at most 1024 pixels a side, in the texture's proportions. Everything here
-is a hard link to Texture Foundry's own copy, so it takes no extra space; Texture Foundry rebuilds these
-folders after each run, so keep your own files elsewhere: never save into this folder.
+1. Find a texture in this folder. Under the game and source names, its folder
+   follows the ROM structure of the original DAT. For example:
 
-Your own maps: a folder you add in Normal map settings (or a XIPivot pack you use) can hold maps you made,
-laid out like this folder below <game>\<source>\: ROM\<folder>\<file>\<block> <texture> <map>.png. They are
-matched by the DAT path and the texture's name, so one set fits anyone's upscale at any Detail. <map> is
-normal, height, roughness, smoothness (or gloss), metallic, occlusion or emissive, or a packed file whose
-name spells its channels in red, green, blue, alpha order: orm, arm, rma, mrao, meso (o or ao occlusion,
-r roughness, s or g smoothness, m metallic, e emissive, x unused). PNG, TGA or TIFF, 8- or 16-bit, in the
-texture's proportions, at any size. Your maps win over the ones Texture Foundry makes and show up here
-beside them (roughness.png and so on), through Texture Foundry's own copy; your files are never changed.
-A height map of yours without a normal map gets a normal map made from it. Problems are listed in
-imports-report.txt in Texture Foundry's normal-maps folder.
+   <game>\<source>\ROM\1\31\042 kabe_0 normal.png
 
-color.png (with "Also save colour pictures to paint on" ticked) is each texture as the game draws it, at its
-own size: copy a texture's folder elsewhere, paint, and save your maps there with the names already right.
+2. Make a separate folder, e.g. work\My Custom Maps, and copy the map into it,
+   preserving the ROM structure and filename:
+
+   work\My Custom Maps\ROM\1\31\042 kabe_0 normal.png
+
+   042 and kabe_0 are examples; keep the actual block number and texture name.
+   The 31 folder has no .DAT extension.
+
+3. Edit the copied image. In Texture Foundry, open Enhance, then Settings next
+   to Make normal maps. Under Texture Sources, click Add folder and select
+   My Custom Maps (the folder containing ROM). No DAT files are required there.
+
+4. Wait for the import to finish. If a texture is not matched, include its
+   original game texture or active XIPivot pack in Texture Sources. Make normal
+   maps can remain off when you only want to import custom maps.
+
+5. If XIris is connected, restart FFXI after the maps are ready.
+
+Texture Foundry uses your imported maps instead of generated ones. If anything
+is skipped, see work\storage\normal-maps\imports-report.txt for the reason.
+
+File naming and formats
+
+Use PNG, TGA or TIFF images, 8- or 16-bit. Match the proportions of the texture.
+A filename must end with normal, height, roughness, smoothness (or gloss),
+metallic, occlusion, emissive, or a packed-map channel word. Packed words spell
+the red, green, blue, alpha channels in order: orm, arm, rma, mrao, meso
+(o or ao = occlusion, r = roughness, s or g = smoothness, m = metallic,
+e = emissive, x = unused).
+
+normal: RGB normal map, DirectX convention. Flat is (128, 128, 255).
+        If your editor uses OpenGL normals, flip the green channel.
+height: Grayscale height map, white = high. A supplied height map without a
+        normal map gets a normal map generated from it without AI.
+
+Generated maps are at most 1024 pixels on each side. Texture Foundry prepares
+normal, height, roughness and metallic data for XIris; rendering support
+depends on the installed XIris version. Occlusion and emissive are imported
+but are not exported to XIris.
+
+Color reference images
+
+If you enable Save color reference images in Settings, files ending in
+color.png appear beside the maps. They help you identify the corresponding
+texture and make custom maps. Editing a color reference image does not change
+the texture in FFXI. Texture Foundry does not import replacement color textures.
 """
 
 M64 = (1 << 64) - 1
@@ -734,7 +762,7 @@ def make_normal_maps(
         counts["unmatched"] = sum(line.startswith("Matched no texture") for line in lines)
     report = root / "imports-report.txt"
     if notes:
-        report.write_text("Your maps that Texture Foundry did not use, and why:\n\n" + "\n".join(notes) + "\n",
+        report.write_text("Custom maps not used, and why:\n\n" + "\n".join(notes) + "\n",
                           encoding="utf-8")
     else:
         report.unlink(missing_ok=True)
@@ -751,9 +779,9 @@ def make_normal_maps(
         summary += f", {counts['too_large']:,} too large for this graphics card's memory"
     summary += f", {counts['failed']:,} failed"
     if counts.get("your_maps"):
-        summary += f", your maps on {counts['your_maps']:,} textures"
+        summary += f", custom maps imported for {counts['your_maps']:,} textures"
     if notes:
-        summary += f", {len(notes):,} of your files not used (imports-report.txt)"
+        summary += f", {len(notes):,} import messages (work/storage/normal-maps/imports-report.txt)"
     event(f"{summary}.", phase="normal-maps", current=len(sources), total=len(sources))
     return {**counts, "root": str(root)}
 

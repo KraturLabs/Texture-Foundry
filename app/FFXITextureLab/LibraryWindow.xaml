@@ -1557,7 +1557,7 @@
                         </Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Margin="0,0,0,18">
                             <TextBlock Text="HOW ENHANCEMENT WORKS" Style="{StaticResource EyebrowText}"/>
-                            <TextBlock Text="Environment textures and world objects use PBRify x4 to emphasize surface detail. Other textures use HDCube3 and TextureDAT2, with both results blended evenly for a cleaner, more balanced image."
+                            <TextBlock Text="By default, Environment textures use PBRify V4 for surface detail. Everything Else uses an even blend of HDCube3 and TextureDAT2. You can change these models on the Models page."
                                        Foreground="{StaticResource MutedTextBrush}" FontSize="12" LineHeight="18"
                                        TextWrapping="Wrap" Margin="0,6,0,0"/>
                         </StackPanel>
@@ -1774,8 +1774,8 @@
                                        TextWrapping="Wrap" Margin="0,7,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="4">
-                            <TextBlock Text="NORMAL MAPS (EXPERIMENTAL)" Style="{StaticResource EyebrowText}"/>
-                            <TextBlock Text="Also makes a normal map for each surface texture in game, for renderers that light surfaces. Each texture's map is made once and kept."
+                            <TextBlock Text="NORMAL &amp; MATERIAL MAPS (EXPERIMENTAL)" Style="{StaticResource EyebrowText}"/>
+                            <TextBlock Text="Normal maps add the appearance of surface detail when used with XIris. Turn on Make normal maps to generate them with AI, or use Settings to import your own maps without AI."
                                        Foreground="{StaticResource MutedTextBrush}" FontSize="11" LineHeight="17"
                                        TextWrapping="Wrap" Margin="0,7,0,0"/>
                             <TextBlock x:Name="NormalMapsCapacityText" AutomationProperties.AutomationId="NormalMapsCapacityText"
@@ -1944,7 +1944,7 @@
                         <Border Style="{StaticResource PanelBorder}" Padding="22" VerticalAlignment="Top">
                             <StackPanel>
                                 <TextBlock Text="Compare Models" Style="{StaticResource EditorialSectionHeading}"/>
-                                <TextBlock Text="Build two model recipes and compare them on the same FFXI textures. Blended recipes use an even 50/50 mix."
+                                <TextBlock Text="Choose two models or model combinations to compare on the same FFXI textures. When you blend models, each contributes half of the result."
                                            TextWrapping="Wrap" Foreground="{StaticResource MutedTextBrush}" Margin="0,6,0,14"/>
                                 <Grid Width="752" HorizontalAlignment="Center" UseLayoutRounding="True" SnapsToDevicePixels="True">
                                     <Grid.ColumnDefinitions>
@@ -2043,7 +2043,7 @@
                                                 <ComboBoxItem Content="Enhanced Color" Tag="enhanced"/>
                                             </ComboBox>
                                         </StackPanel>
-                                        <TextBlock Grid.Column="4" Text="18 diagnostic samples" Foreground="{StaticResource MutedTextBrush}"
+                                        <TextBlock Grid.Column="4" Text="18 sample textures" Foreground="{StaticResource MutedTextBrush}"
                                                    VerticalAlignment="Bottom" Margin="18,0,0,8"/>
                                     </Grid>
                                 </Border>

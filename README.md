@@ -82,8 +82,7 @@ starting a new one:
 1. Close Texture Foundry.
 2. Extract the new zip anywhere, open the folder inside it, select everything and copy it into your
    existing Texture Foundry folder. Choose **Replace the files in the destination**.
-3. Double-click **Install FFXI Texture Foundry.cmd** there again. It downloads the big runtime again
-   only when that changed; your Library, packs and XIPivot connections stay as they are.
+3. Double-click **Install FFXI Texture Foundry.cmd** there again. It reuses the existing runtime if it is healthy and compatible; your Library, packs and XIPivot connections stay as they are.
 
 ## How to use it
 
@@ -170,35 +169,90 @@ ray-traced lighting and DLSS, uses these maps, and Texture Foundry can set them 
 
 ![A wall texture with its normal map, height map, and the texture lit with the normal map](docs/assets/screenshots/normal-map-stone-wall.png)
 
-To make them, tick **Make normal maps** on the Enhance page. Texture Foundry then makes a normal map
-and a height map for each surface texture the game draws. They're made after each run, once per
-texture, and kept. The first time, it asks to download the PBRFusion 4 model (4.3 GB).
+### Generate normal maps automatically
 
-- **The files:** plain PNGs in `work\Texture Foundry Normal Maps\<game>\...`, laid out like the
-  game's ROM folders and named `<block> <texture> normal.png` and `<block> <texture> height.png`.
-  They're links to a single stored copy, so they take no extra space. Normal maps use the DirectX
-  convention; flip the green channel for OpenGL tools.
-- **XIris:** if Texture Foundry finds XIris, it offers to connect it. You can also do this under
-  **Settings…** → XIris Integration. It never changes XIris on its own: an existing materials folder
-  is set aside only with your permission and put back when you disconnect.
-- **Other packs and folders:** under **Settings…** → Texture Sources, you can also make maps for
-  other active XIPivot texture packs (NextHD, for example), the game's original textures, or
-  folders you add.
+1. On **Enhance**, tick **Make normal maps**. The first time you do this, Texture Foundry asks to
+   download the AI model (about 4.3 GB on NVIDIA or 1.9 GB with DirectML).
+2. Enhance the textures you want. Texture Foundry generates normal and height maps in the
+   background, after enhancement. Maps already made are kept.
+3. Click **Settings…** next to **Make normal maps**. Under **Texture Sources**, you can also
+   include other active XIPivot packs, original game textures, or a folder containing DAT files.
 
-- **Your own maps (new in 1.1.1):** lay them out like the Normal Maps folder,
-  `ROM\<folder>\<file>\<block> <texture> <word>.png`, and add the folder under **Settings…** → Texture
-  Sources. The last word says what the file holds: `normal`, `height`, `roughness`, `smoothness`,
-  `metallic`, `occlusion`, `emissive`, or a packed file named by its channels in red, green, blue, alpha
-  order (`orm`, `arm`, `rma`, `mrao`, `meso`). Files match by DAT path and texture name, so one set fits
-  any upscale. Your maps win over generated ones, a height without a normal gets a normal made from it
-  (no AI), and they work with **Make normal maps** off. A tick box there also saves each texture's colour
-  picture beside its maps, to paint on. XIris uses your normals today; it keeps its own roughness and
-  metal for now.
+Generated maps may not look right on every surface. These maps are created by AI, not hand painted.
 
-These maps come straight from the AI model without hand correction. They work well on most walls,
-floors and rocks and are less convincing on some surfaces.
+### Connect to XIris
+
+1. On **Enhance**, click **Settings…** next to **Make normal maps**.
+2. Under **XIris Integration**, click **Connect** beside your XIris installation. If it isn't listed,
+   click **Locate XIris…** and select the folder containing XIris's d3d8.dll.
+3. If XIris already has its own material folder, Texture Foundry asks whether to replace it. It saves
+   your previous folder and restores it if you disconnect.
+4. Wait until Enhance shows that the maps are ready, then restart FFXI.
+
+XIris uses the maps directly through its material system. You don't need to create or activate
+a separate XIPivot texture pack just to use custom material maps.
 
 ![The Normal Maps settings window](docs/assets/screenshots/normal-maps-settings.png)
+
+### Import your own material maps
+
+You can replace generated maps with your own normal and height maps, or supply other material
+maps. This changes how surfaces respond to lighting; it does not replace the base color (diffuse)
+textures in the game's DAT files. Texture Foundry does not currently import replacement color PNGs.
+
+**Example: customize one texture**
+
+1. On **Enhance**, click **Open folder** next to **Make normal maps**. Find a texture in the
+   generated maps. If you need its color image for reference, enable **Save color reference
+   images** in **Settings…** and wait for Texture Foundry to save it.
+2. Create a separate folder, for example `work\My Custom Maps`. Copy the map you want to edit into your
+   folder, keeping the ROM folders and the original map filename. Do not edit the files in
+   Texture Foundry Normal Maps directly; they link to the app's saved maps.
+3. Edit the copied image in your preferred image editor and save it with the same filename.
+4. In **Enhance → Settings… → Texture Sources**, under **Extra texture packs or custom maps**,
+   click **Add folder…**. Select your custom folder (the one containing ROM, not ROM itself).
+   You do not need any DAT files in this folder.
+5. Wait for the import on the Enhance page to finish. If XIris is connected, restart FFXI.
+
+For example, a custom normal map for a texture in ROM/1/31.DAT would look like this:
+
+```text
+work/
+  My Custom Maps/             <- Select this folder
+    ROM/
+      1/
+        31/
+          042 kabe_0 normal.png
+          042 kabe_0 height.png
+```
+
+Here, 042 is an example texture block number and kabe_0 is an example texture name. Use the
+actual block number and name shown in the exported filename. The map folder is named 31, not
+31.DAT. You can import just one map; you do not need to supply every map shown above.
+
+Texture Foundry matches your maps to textures in its selected sources. If you haven't enhanced
+the relevant texture, enable **Original game textures not replaced by a texture pack** in Settings,
+or include the XIPivot pack that supplies that texture. **Make normal maps** can remain off if
+you only want to import your own maps. Your imported maps take priority over the generated ones.
+
+If a map is skipped, look for imports-report.txt in `work\storage\normal-maps` for the reason.
+
+#### Supported map files
+
+- PNG, TGA and TIFF images.
+- Filename endings: normal, height, roughness, smoothness (or gloss), metallic, occlusion, emissive.
+- Packed maps use a filename ending that spells out the channels in red, green, blue, alpha order,
+  such as orm (occlusion, roughness, metallic).
+- Use the DirectX normal-map convention; if your editor exports OpenGL normals, invert the green
+  channel. If you provide height without a normal map, Texture Foundry creates the normal map
+  from that height without using AI.
+- Texture Foundry prepares normal and height data for XIris, and includes supplied roughness and
+  metallic data in its material files. Which channels affect rendering depends on the installed
+  XIris version. Occlusion and emissive maps are imported but are not exported to XIris.
+
+The generated maps and reference images can be found under `work\Texture Foundry Normal Maps`. The generated normal and
+height images link to a single stored copy, so they take no extra space there. Keep your edited
+copies outside that folder.
 
 ## Where your files are
 

@@ -12,7 +12,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Border Style="{StaticResource FoundryDialogHeader}">
-            <TextBlock Text="Normal Maps (Experimental)" Style="{StaticResource FoundryDialogHeaderTitle}"/>
+            <TextBlock Text="Normal &amp; Material Maps (Experimental)" Style="{StaticResource FoundryDialogHeaderTitle}"/>
         </Border>
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="28,20,28,8">
@@ -26,12 +26,12 @@
                 <Grid x:Name="OlderPanel" Margin="0,8,0,0" Visibility="Collapsed">
                     <TextBlock x:Name="OlderText" Foreground="{StaticResource GoldTextBrush}" FontSize="12"
                                TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,140,0"/>
-                    <Button Content="Update them" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right"
+                    <Button Content="Regenerate maps" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Right"
                             Click="UpdateButton_Click"/>
                 </Grid>
 
                 <TextBlock Text="TEXTURE SOURCES" Style="{StaticResource EyebrowText}" Margin="0,22,0,0"/>
-                <TextBlock Text="Normal maps are generated automatically for textures enhanced by Texture Foundry. You can also generate maps for these textures:"
+                <TextBlock Text="When Make normal maps is on, Texture Foundry generates maps for its enhanced textures. You can also include:"
                            Foreground="{StaticResource InkBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
                 <CheckBox x:Name="OverlaysCheckBox" Margin="0,10,0,0" Checked="SourceOption_Changed"
                           Unchecked="SourceOption_Changed">
@@ -41,23 +41,23 @@
                           Unchecked="SourceOption_Changed">
                     <TextBlock Text="Original game textures not replaced by a texture pack" TextWrapping="Wrap"/>
                 </CheckBox>
-                <TextBlock Text="Additional texture folders" Foreground="{StaticResource InkBrush}" FontSize="12"
+                <TextBlock Text="Extra texture packs or custom maps" Foreground="{StaticResource InkBrush}" FontSize="12"
                            FontWeight="SemiBold" Margin="0,14,0,0"/>
-                <TextBlock Text="Folders follow the game's ROM directory structure. They can hold game files, your own maps (named like the ones in the Normal Maps folder), or both. Your maps win over generated ones; the higher folder wins."
+                <TextBlock Text="Add a folder of DAT files to generate maps, or a folder of your own maps to use instead of generated ones. Custom maps do not require DAT files. Keep the original ROM folder structure and map filenames. If two folders supply the same map, the first folder wins."
                            Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 <StackPanel x:Name="FoldersPanel" Margin="0,4,0,0"/>
                 <Button Content="Add folder…" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
                         Margin="0,6,0,0" Click="AddFolderButton_Click"/>
                 <CheckBox x:Name="ColorsCheckBox" Margin="0,12,0,0" Checked="ColorsOption_Changed"
                           Unchecked="ColorsOption_Changed">
-                    <TextBlock Text="Also save colour pictures to paint on (each texture as the game draws it, beside its maps; uses disk space)"
+                    <TextBlock Text="Save color reference images beside the maps (for making custom maps; uses extra disk space)"
                                TextWrapping="Wrap"/>
                 </CheckBox>
 
                 <TextBlock Text="XIRIS INTEGRATION" Style="{StaticResource EyebrowText}" Margin="0,22,0,0"/>
-                <TextBlock Text="Connect Texture Foundry to XIris to use generated normal maps for enhanced surface detail and lighting."
+                <TextBlock Text="Connect XIris to use imported or generated material maps. Restart FFXI after the maps are ready."
                            Foreground="{StaticResource InkBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                <TextBlock Text="Existing material folders are preserved with your permission and restored when disconnected."
+                <TextBlock Text="Texture Foundry asks before replacing an existing material folder. Disconnecting restores that folder."
                            Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 <StackPanel x:Name="XirisPanel" Margin="0,8,0,0"/>
                 <Button Content="Locate XIris…" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
@@ -66,9 +66,9 @@
                 <TextBlock Text="CLEANUP" Style="{StaticResource EyebrowText}" Margin="0,22,0,0"/>
                 <WrapPanel Margin="0,8,0,0">
                     <Button Content="Remove unused maps" Style="{StaticResource SecondaryButton}"
-                            ToolTip="Deletes maps for textures that none of your packs, games or folders use any more."
+                            ToolTip="Deletes saved maps that are no longer used. Your custom map folders are not changed."
                             Click="RemoveUnusedButton_Click"/>
-                    <Button Content="Delete all normal maps" Style="{StaticResource DangerButton}" Margin="8,0,0,0"
+                    <Button Content="Delete saved material maps" Style="{StaticResource DangerButton}" Margin="8,0,0,0"
                             Click="DeleteAllButton_Click"/>
                 </WrapPanel>
                 <TextBlock x:Name="ActionText" Foreground="{StaticResource InkBrush}" FontSize="12" FontWeight="SemiBold"

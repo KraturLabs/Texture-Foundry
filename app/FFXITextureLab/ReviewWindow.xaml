@@ -53,8 +53,8 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock x:Name="HeroEyebrowText" Text="TEXTURE COMPARISON" Style="{StaticResource EyebrowText}"/>
                     <TextBlock x:Name="ReviewHeroTitleText" Style="{StaticResource DisplayHeading}" FontSize="34" Margin="0,4,0,5">
-                        <Run Text="Study the restoration. "/>
-                        <Run Text="Keep what feels right." FontStyle="Italic" Foreground="{StaticResource TealBrush}"/>
+                        <Run Text="Review the enhanced textures. "/>
+                        <Run Text="Keep the results you prefer." FontStyle="Italic" Foreground="{StaticResource TealBrush}"/>
                     </TextBlock>
                     <TextBlock x:Name="ComparisonHeroTitleText" Text="Compare texture options."
                                Style="{StaticResource DisplayHeading}" FontSize="34" Margin="0,0,0,5"
@@ -140,7 +140,7 @@
                         </StackPanel>
                         <StackPanel x:Name="SurfaceClassificationPanel" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed">
                             <TextBlock Text="CREATIVE LAB LABEL" Style="{StaticResource EyebrowText}"/>
-                            <TextBlock Text="What kind of surface is this? Labels are reference data only and cannot change a pack."
+                            <TextBlock Text="What kind of surface is this? Labels are for reference and do not change your textures."
                                        Foreground="{StaticResource MutedTextBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,5,0,8"/>
                             <UniformGrid Columns="2">
                                 <Button Content="Dirt / ground" Tag="DirtGround" Style="{StaticResource SecondaryButton}" Margin="0,0,4,5" Click="ClassifySurfaceButton_Click"/>
@@ -174,7 +174,7 @@
                                    Style="{StaticResource DisplayHeading}" FontSize="27" Margin="0,4,0,0" />
                         <TextBlock x:Name="TextureDetailText" Foreground="{StaticResource MutedTextBrush}"
                                    FontSize="12" Margin="0,4,0,0" />
-                        <TextBlock x:Name="TextureLimitWarningText" Text="LIMITED TO 2X — A 4x block cannot fit in FFXI's DAT format."
+                        <TextBlock x:Name="TextureLimitWarningText" Text="LIMITED TO 2X — Higher resolutions cannot fit in this FFXI file."
                                    Foreground="{StaticResource DangerBrush}" FontWeight="SemiBold"
                                    FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
                     </StackPanel>

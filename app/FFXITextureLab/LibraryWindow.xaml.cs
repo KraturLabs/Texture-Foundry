@@ -3760,15 +3760,15 @@ public partial class LibraryWindow : Window
     {
         if (string.IsNullOrWhiteSpace(error))
         {
-            return "The enhancement step did not complete, but no additional explanation was recorded.";
+            return "Enhancement could not finish, and no error details were recorded. Retry the unfinished work.";
         }
         // The native Vulkan runner refuses a whole texture before allocating anything when its
         // calibrated estimate does not fit the heap budget. That is a proactive safety refusal,
         // not a GPU crash, so it must not read as "ran out of memory".
         if (error.Contains("memory budget insufficient", StringComparison.OrdinalIgnoreCase))
         {
-            return "This texture is too large for the chosen Detail on the Default processing engine with this graphics card. " +
-                   "Try 4x instead of 4x Double, or use Advanced (CUDA) if it is available; finished files are safe.";
+            return "This texture is too large for the available video memory at the selected scale. " +
+                   "Try a lower scale on the Detail page. Finished files are safe.";
         }
         if (error.Contains("out of memory", StringComparison.OrdinalIgnoreCase) ||
             error.Contains("8007000E", StringComparison.OrdinalIgnoreCase) ||
@@ -3780,13 +3780,13 @@ public partial class LibraryWindow : Window
         if (error.Contains("DirectML runtime is missing", StringComparison.OrdinalIgnoreCase) ||
             error.Contains("DirectML model is missing", StringComparison.OrdinalIgnoreCase))
         {
-            return "The AMD graphics runtime or model is missing. Run the Texture Foundry installer again; finished files are safe.";
+            return "The DirectML graphics runtime or model is missing. Run the Texture Foundry installer again; finished files are safe.";
         }
         if (error.Contains("DirectML is unavailable", StringComparison.OrdinalIgnoreCase) ||
             error.Contains("DirectML adapter", StringComparison.OrdinalIgnoreCase) &&
             error.Contains("not selected", StringComparison.OrdinalIgnoreCase))
         {
-            return "Windows could not start the selected AMD graphics adapter. Update its graphics driver and retry; finished files are safe.";
+            return "Windows could not start DirectML on the selected graphics card. Update its graphics driver and retry; finished files are safe.";
         }
         if (error.Contains("no space", StringComparison.OrdinalIgnoreCase) ||
             error.Contains("not enough space", StringComparison.OrdinalIgnoreCase) ||
@@ -3813,7 +3813,7 @@ public partial class LibraryWindow : Window
         }
         if (error.Contains("not found", StringComparison.OrdinalIgnoreCase))
         {
-            return "A required source or working file could not be found. The game may have moved or updated; check the library and retry.";
+            return "A required file is missing. If the game moved or updated, use Check installations on the Libraries page, then retry.";
         }
         return error.Trim();
     }

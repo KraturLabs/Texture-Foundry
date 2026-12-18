@@ -52,7 +52,7 @@ public partial class LibraryWindow
                 return library.NormalMapsEnabled && installs.Any(install =>
                         install.State is XirisLinkState.NotSetUp or XirisLinkState.Theirs &&
                         !declined.Contains(install.Folder, StringComparer.OrdinalIgnoreCase))
-                    ? "XIris isn’t connected to these maps. Open Settings… to connect it."
+                    ? "XIris is not connected. Open Settings… next to Make normal maps to connect it."
                     : null;
             }, _lifetime.Token);
             var free = NormalMapsStatusText.Visibility != Visibility.Visible || NormalMapsStatusText.Text == _xirisHint;
@@ -139,7 +139,7 @@ public partial class LibraryWindow
                 (_pythonWorker.UsesDirectMl
                     ? "about 1.9 GB, converted for this graphics card, from Texture Foundry’s GitHub releases. "
                     : "about 4.3 GB from Hugging Face. ") +
-                "Texture Foundry checks it against its known fingerprint before using it.",
+                "Texture Foundry verifies the downloaded model before using it.",
                 "Download and start",
                 FoundryMessageKind.Information,
                 "Not now"))
@@ -224,7 +224,7 @@ public partial class LibraryWindow
             }
             if (job.Sources.Count == 0)
             {
-                ShowNormalMapStatus("Normal maps: nothing to generate maps for yet. Enhance some textures, or add a folder in Settings.");
+                ShowNormalMapStatus("No matching texture sources are available yet. Enhance textures, enable an existing XIPivot pack or original game textures in Settings, or add a folder containing DAT files.");
                 return;
             }
             _normalMapGpuControlPath = CreateGpuWorkloadControl(_library.GpuWorkloadMode);
@@ -330,7 +330,7 @@ public partial class LibraryWindow
             if (!FoundryMessageWindow.Confirm(
                     this,
                     "Connect XIris?",
-                    $"XIris is installed in {install.Folder}. Connect it to Texture Foundry's normal maps for enhanced " +
+                    $"XIris is installed in {install.Folder}. Connect it to Texture Foundry's material maps for enhanced " +
                     "surface detail and lighting? XIris picks them up the next time the game starts, and you can " +
                     "disconnect it in Normal Maps settings.",
                     "Connect",
