@@ -256,8 +256,14 @@ If a map is skipped, the Settings window says so and shows where to find the rep
   channel. If you provide height without a normal map, Texture Foundry creates the normal map
   from that height without using AI.
 - XIris uses your normal maps. Versions up to 1.0.15 also use your roughness maps; newer versions
-  use their own roughness instead. Metallic and height data is prepared for XIris, but current
-  versions do not use it. Occlusion and emissive maps are imported but not sent to XIris.
+  use their own roughness unless you change the setting below. Metallic and height data is prepared
+  for XIris, but current versions do not use it. Occlusion and emissive maps are imported but not
+  sent to XIris.
+- To try your own roughness in XIris 1.0.16 or newer, delete the line `roughness = none` from
+  `work\storage\normal-maps\xiris\pack.ini` and restart FFXI. This applies to every texture in the
+  pack: those without a roughness map of yours use a placeholder value and may look off. Texture
+  Foundry restores the line whenever it updates the maps for XIris. Roughness only shows in
+  reflections, with Path Tracing, or Ray Tracing with Global Illumination.
 
 The maps and reference images can be found under `work\Texture Foundry Normal Maps`. They link to a
 single stored copy, so they take no extra space there. Keep your edited copies outside that folder.
