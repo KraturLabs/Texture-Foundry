@@ -291,14 +291,14 @@ public partial class LibraryWindow
         {
             RecordNonFatalError("enhance-recipes", error);
             FoundryMessageWindow.ShowMessage(this, title,
-                "This Enhance recipe uses a Custom Model, but installed models could not be checked. Open Models to review them before enhancing.");
+                "Enhancement uses a custom model, but its availability could not be checked. Open Models and check the installed models before trying again.");
             return null;
         }
         if (recipes.ModelIds.Any(id => !id.StartsWith("builtin:", StringComparison.Ordinal) &&
                                        !models.Any(m => m.Id == id && m.Compatible)))
         {
             FoundryMessageWindow.ShowMessage(this, title,
-                "A Custom Model in the Enhance recipe needs attention. Open Models to recheck it or choose another model before enhancing.");
+                "A custom model needs attention. Open Models to recheck it or choose a different model.");
             return null;
         }
         return recipes;

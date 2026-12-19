@@ -13,8 +13,11 @@ lines between stones are carved into the height as grooves, and the normal map k
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
 import os
+import re
 import shutil
 import struct
 import tempfile
@@ -87,44 +90,82 @@ IMPORT_WORDS = {"normal": {"normal": "rgb"}, "height": {"height": "grey"}, "roug
 PACKED_LETTERS = {"ao": "occlusion", "a": "occlusion", "o": "occlusion", "r": "roughness", "s": "smoothness",
                   "g": "smoothness", "m": "metallic", "e": "emissive", "x": None}
 IMPORT_EXTENSIONS = {".png", ".tga", ".tif", ".tiff"}
+NO_MATCH = "Skipped: No matching texture in your texture sources"
+ROM_FOLDER = re.compile(r"ROM\d*", re.IGNORECASE)
 MAX_IMPORT_SIDE = 16384   # a shared set is untrusted: nothing bigger is read
 VIEW_TYPES = ("normal", "height", "roughness", "metallic", "occlusion", "emissive", "color")
 VIEW_SUFFIXES = tuple(f" {view_type}.png" for view_type in VIEW_TYPES)
 
-README_TEXT = r"""Normal and height maps made by FFXI Texture Foundry (experimental).
+README_TEXT = r"""Normal and material maps — FFXI Texture Foundry (experimental)
 
-These are AI-made maps for FFXI's surface textures: zone models, ships, characters and gear. They are not
-hand corrected, so some will look off. Use them with any renderer or tool you like.
+These are the maps Texture Foundry has generated or imported for your FFXI textures.
+AI-generated maps are not hand corrected, so some may not look right.
 
-Folders: <game>\<source>\ROM\<folder>\<file>\ for each game, where <source> is "Texture Foundry"
-(your enhanced textures), another XIPivot pack such as NextHD, or "Original" (the game's own textures). A
-folder you added has its own <name>\ROM\... tree. Files are named "<block> <texture> normal.png" and
-"<block> <texture> height.png", after the texture's block number and name inside that DAT.
+IMPORTANT: Do not edit these files in place. They link to Texture Foundry's saved
+maps and this folder is rebuilt after each run. Copy any files you want to edit
+into a separate folder of your own.
 
-normal.png  RGB normal map, DirectX convention: red is +u (right), green is +v (down the texture), blue is
-            up out of the surface; flat is (128, 128, 255). Programs that use the OpenGL convention
-            (Blender, Godot, most OpenGL engines) expect green the other way round: invert the green
-            channel, or tick the "flip Y/green" option some programs have, or the bumps look inside out.
-height.png  16-bit grayscale height the normal map was made from, white = high. For parallax or
-            displacement effects.
+Using your own maps
 
-Maps Texture Foundry makes are at most 1024 pixels a side, in the texture's proportions. Everything here
-is a hard link to Texture Foundry's own copy, so it takes no extra space; Texture Foundry rebuilds these
-folders after each run, so keep your own files elsewhere: never save into this folder.
+1. Find a texture in this folder. Under the game and source names, its folder
+   follows the ROM structure of the original DAT. For example:
 
-Your own maps: a folder you add in Normal map settings (or a XIPivot pack you use) can hold maps you made,
-laid out like this folder below <game>\<source>\: ROM\<folder>\<file>\<block> <texture> <map>.png. They are
-matched by the DAT path and the texture's name, so one set fits anyone's upscale at any Detail. <map> is
-normal, height, roughness, smoothness (or gloss), metallic, occlusion or emissive, or a packed file whose
-name spells its channels in red, green, blue, alpha order: orm, arm, rma, mrao, meso (o or ao occlusion,
-r roughness, s or g smoothness, m metallic, e emissive, x unused). PNG, TGA or TIFF, 8- or 16-bit, in the
-texture's proportions, at any size. Your maps win over the ones Texture Foundry makes and show up here
-beside them (roughness.png and so on), through Texture Foundry's own copy; your files are never changed.
-A height map of yours without a normal map gets a normal map made from it. Problems are listed in
-imports-report.txt in Texture Foundry's normal-maps folder.
+   <game>\<source>\ROM\1\31\042 kabe_0 normal.png
 
-color.png (with "Also save colour pictures to paint on" ticked) is each texture as the game draws it, at its
-own size: copy a texture's folder elsewhere, paint, and save your maps there with the names already right.
+2. Make a folder of your own outside the Texture Foundry folder, e.g.
+   Documents\My Custom Maps, and copy the map into it, preserving the ROM
+   structure and filename:
+
+   Documents\My Custom Maps\ROM\1\31\042 kabe_0 normal.png
+
+   042 and kabe_0 are examples; keep the actual block number and texture name.
+   The 31 folder has no .DAT extension.
+
+3. Edit the copied image. In Texture Foundry, open Enhance, then Settings next
+   to Make normal maps. Under Texture Sources, click Add folder and select
+   My Custom Maps. No DAT files are required there.
+
+4. Wait for the import to finish. If a texture is not matched, include its
+   original game texture or active XIPivot pack in Texture Sources. Make normal
+   maps can remain off when you only want to import custom maps. If it is on,
+   including the original game textures also generates maps for all of them,
+   which can take many hours.
+
+5. If XIris is connected, restart FFXI after the maps are ready.
+
+After editing a map again, click Add folder and select the same folder once
+more. Saving the file or restarting Texture Foundry does not import the changes.
+
+Texture Foundry uses your imported maps instead of generated ones. If anything
+is skipped, the Settings window says so; see work\storage\normal-maps\imports-report.txt for the reason.
+
+File naming and formats
+
+Use PNG, TGA or TIFF images, 8- or 16-bit. Match the proportions of the texture.
+A filename must end with normal, height, roughness, smoothness (or gloss),
+metallic, occlusion, emissive, or a packed-map channel word. Packed words spell
+the red, green, blue, alpha channels in order: orm, arm, rma, mrao, meso
+(o or ao = occlusion, r = roughness, s or g = smoothness, m = metallic,
+e = emissive, x = unused).
+
+normal: RGB normal map, DirectX convention. Flat is (128, 128, 255).
+        If your editor uses OpenGL normals, flip the green channel.
+height: Grayscale height map, white = high. A supplied height map without a
+        normal map gets a normal map generated from it without AI.
+
+Generated maps are at most 1024 pixels on each side.
+
+XIris uses your normal maps. Versions up to 1.0.15 also use your roughness maps;
+newer versions use their own roughness instead. Metallic and height data is
+prepared for XIris, but current versions do not use it. Occlusion and emissive
+maps are imported but not sent to XIris.
+
+Color reference images
+
+If you enable Save color reference images in Settings, files ending in
+color.png appear beside the maps. They help you identify the corresponding
+texture and make custom maps. Editing a color reference image does not change
+the texture in FFXI. Texture Foundry does not import replacement color textures.
 """
 
 M64 = (1 << 64) - 1
@@ -420,11 +461,13 @@ def local_contrast(rgb: np.ndarray) -> np.ndarray:
 def _read_lines(path: Path) -> list[dict]:
     rows = []
     if path.is_file():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:   # a line cut short when a run was stopped
+                row = json.loads(line)
+            except json.JSONDecodeError:   # a line cut short when a run was stopped, or damaged on the disk
                 continue
+            if isinstance(row, dict):
+                rows.append(row)
     return rows
 
 
@@ -479,6 +522,11 @@ class Store:
         for row in _read_lines(self.dats_log):
             if "id" in row and "textures" in row:   # (first-version rows had no texture list: read again)
                 self.dats[row["id"]] = row
+        # A DAT whose map lines were damaged is read again, so those maps are made again.
+        for row in self.dats.values():
+            if any(not self.has(texture[2], map_type) for map_type in row.get("done") or {} if map_type in MAP_TYPES
+                   for texture in row["textures"]):
+                row["done"] = {}
         # The player's maps in use, (key, channel) -> the file and channel it came from (rewritten whole each run).
         self.imports: dict[tuple[str, str], dict] = {
             (row["key"], row["channel"]): row for row in _read_lines(self.imports_log) if "key" in row and "channel" in row}
@@ -579,12 +627,16 @@ def _save_png(image: np.ndarray, target: Path, *, flush: bool = True) -> None:
     from PIL import Image
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.stem}.{os.getpid()}.tmp.png")
-    with temporary.open("wb") as stream:
-        Image.fromarray(image).save(stream, format="PNG", compress_level=1)
-        if flush:   # (about 2 ms: without it a power cut leaves a file of zeros under the final name)
-            stream.flush()
-            os.fsync(stream.fileno())
-    os.replace(temporary, target)
+    try:
+        with temporary.open("wb") as stream:
+            Image.fromarray(image).save(stream, format="PNG", compress_level=1)
+            if flush:   # (about 2 ms: without it a power cut leaves a file of zeros under the final name)
+                stream.flush()
+                os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def make_normal_maps(
@@ -601,6 +653,7 @@ def make_normal_maps(
     pause_after: Callable[[float], float] = lambda seconds: 0.0,
     max_side: int = MAX_SIDE,
     sets: Iterable[str] = (),
+    missing: Iterable[str] = (),
     generate: bool = True,
     colors: bool = False,
 ) -> dict[str, object]:
@@ -612,15 +665,17 @@ def make_normal_maps(
     whose textures all have every map type is not read again. A texture that fails or doesn't fit the card gets
     no line, so a later run tries it again. Stopping (killing the process) loses at most the texture being made.
     Without `generate` no map is made by the model (and no model is loaded); a texture with a player's height gets
-    none either, since its normal map is made from that height. `colors` keeps each texture's colour picture."""
+    none either, since its normal map is made from that height. `colors` keeps each texture's colour picture. The
+    player's maps are taken in, linked and packed before the model runs, so a run stopped later has them. `missing`
+    are the person's folders that can't be found now (an unplugged drive): the maps taken from them are kept."""
     import importlib.util
 
     engine = engine or active_engine()
     needed = (("cv2", "onnxruntime") if engine == "directml" else ("cv2", "diffusers", "transformers")) if generate \
         else ("cv2",)
-    missing = [name for name in needed if importlib.util.find_spec(name) is None]
-    if missing:
-        raise RuntimeError(f"Normal maps need Python packages this installation doesn't have: {', '.join(missing)}. "
+    packages = [name for name in needed if importlib.util.find_spec(name) is None]
+    if packages:
+        raise RuntimeError(f"Normal maps need Python packages this installation doesn't have: {', '.join(packages)}. "
                            "Run the Texture Foundry installer again.")
     import cv2
 
@@ -634,13 +689,39 @@ def make_normal_maps(
     started = time.perf_counter()
     seen: set[str] = set()
     if not colors and (root / "colors").is_dir():
-        shutil.rmtree(root / "colors")
+        shutil.rmtree(root / "colors", ignore_errors=True)   # (one open in another program goes next time)
     own = [Path(root).resolve()] + ([Path(views_root).resolve()] if views_root is not None else [])
     sets = [folder for folder in sets   # (Texture Foundry's own maps are never read back as the player's)
             if not any(Path(folder).resolve().is_relative_to(path) or path.is_relative_to(Path(folder).resolve())
                        for path in own)]
     entries, notes = read_sets(sets)
-    their_heights = {(entry["dat"], entry["label"].lower()) for entry in entries if "height" in entry["channels"]}
+    published = False
+
+    def publish() -> None:
+        # (XIris first: a browse folder that can't be updated must not keep the maps from the game)
+        if texconv is not None:
+            event("Normal maps: updating the XIris pack…", phase="normal-maps")
+            counts["xiris_maps"] = write_xiris_pack(root, texconv, event)
+        if views_root is not None:
+            event("Normal maps: updating the folders…", phase="normal-maps")
+            counts["links"] = sync_views(store, sources, views_root)
+
+    custom = bool(entries or notes or store.imports)
+    if entries or store.imports:
+        event("Importing custom maps…", phase="normal-maps")
+        _read_dats(store, sources, {entry["dat"] for entry in entries})
+        chosen, sizes, lines = match_imports(entries, store, sources)
+        counts["your_maps"], refused = apply_imports(store, chosen, sizes, _kept_imports(store, entries, missing))
+        notes = list(dict.fromkeys(notes + lines + refused))
+        counts["unmatched"] = sum(line.startswith(NO_MATCH) for line in lines)
+        if generate:
+            try:
+                publish()
+                published = True
+            except (OSError, RuntimeError) as error:   # (tried again, and raised, once the model's maps are made)
+                event("Your custom maps aren't ready yet. Texture Foundry will try again at the end of this run: "
+                      f"{error}", phase="normal-maps")
+            store = Store(root)   # (the pack may have dropped damaged maps, which this run then makes again)
     for position, source in enumerate(sources, start=1):
         relative = str(source.get("relativePath") or Path(source["path"]).name)
         event(f"Normal maps: file {position:,} of {len(sources):,}, {counts['made']:,} maps made",
@@ -660,7 +741,6 @@ def make_normal_maps(
             event(f"Normal maps: could not read {relative}: {error}", phase="normal-maps")
             continue
         listed, complete = [], True
-        dat = relative.replace("\\", "/").lower()
         for block, name, width, height, dxt3, payload in textures:
             key = dxt_key(width, height, dxt3, payload)
             if key is None:
@@ -670,7 +750,7 @@ def make_normal_maps(
             if colors and not store.color(key).is_file():
                 rgb = np.asarray(decode_dxt(payload, width, height, dxt3).convert("RGB"))
                 _save_png(rgb, store.color(key))
-            if (not generate or (dat, _view_label(name).lower()) in their_heights or
+            if (not generate or (key, "height") in store.imports or
                     all(store.has(key, map_type, current=remake_older) for map_type in MAP_TYPES)):
                 continue
             info = {"key": key, "name": name, "w": width, "h": height, "file": relative}
@@ -706,8 +786,14 @@ def make_normal_maps(
                     continue
                 mean = normal.reshape(-1, 3).mean(0) / 255
                 if abs(mean[0] - 0.5) < 0.15 and abs(mean[1] - 0.5) < 0.15 and mean[2] > 0.7:
-                    _save_png(normal, store.path(key, "normal"))
-                    _save_png(heights, store.path(key, "height"))
+                    try:
+                        _save_png(normal, store.path(key, "normal"))
+                        _save_png(heights, store.path(key, "height"))
+                    except PermissionError as error:   # (its older map is open in another program)
+                        counts["failed"] += 1
+                        complete = False
+                        event(f"Normal maps: {name.strip()} in {relative} failed: {error}", phase="normal-maps")
+                        continue
                     seconds = time.perf_counter() - began
                     info["s"] = round(seconds, 3)
                     counts["made"] += 1
@@ -727,34 +813,31 @@ def make_normal_maps(
                 done[map_type] = recipe if all(store.has(key, map_type, current=True) for _, _, key, *_ in listed) \
                     else "older"
         store.record_dat({"id": identity, "file": relative, "textures": listed, "done": done})
-    if entries or store.imports:
-        chosen, sizes, lines = match_imports(entries, store, sources)
-        counts["your_maps"], refused = apply_imports(store, chosen, sizes)
-        notes = list(dict.fromkeys(notes + lines + refused))
-        counts["unmatched"] = sum(line.startswith("Matched no texture") for line in lines)
     report = root / "imports-report.txt"
-    if notes:
-        report.write_text("Your maps that Texture Foundry did not use, and why:\n\n" + "\n".join(notes) + "\n",
-                          encoding="utf-8")
-    else:
-        report.unlink(missing_ok=True)
+    with contextlib.suppress(PermissionError):
+        if notes:
+            report.write_text("Custom maps that were not used or updated, and why:\n\n" + "\n".join(notes) + "\n",
+                              encoding="utf-8")
+        else:
+            report.unlink(missing_ok=True)
     counts["notes"] = len(notes)
-    if views_root is not None:
-        event("Normal maps: updating the folders…", phase="normal-maps")
-        counts["links"] = sync_views(store, sources, views_root)
-    if texconv is not None:
-        event("Normal maps: updating the XIris pack…", phase="normal-maps")
-        counts["xiris_maps"] = write_xiris_pack(root, texconv, event)
+    if not published or counts["existing_dats"] < len(sources):
+        publish()
     counts["seconds"] = round(time.perf_counter() - started, 1)
+    used = f"{counts.get('your_maps', 0):,} {'texture' if counts.get('your_maps') == 1 else 'textures'}"
     summary = f"Normal maps: {counts['made']:,} made"
     if counts["too_large"]:
         summary += f", {counts['too_large']:,} too large for this graphics card's memory"
     summary += f", {counts['failed']:,} failed"
     if counts.get("your_maps"):
-        summary += f", your maps on {counts['your_maps']:,} textures"
+        summary += f", custom maps used on {used}"
+    if not generate and custom:   # (nothing was to be made, so "0 made" would only puzzle people)
+        summary = f"Custom maps used on {used}"
+    summary += "."
     if notes:
-        summary += f", {len(notes):,} of your files not used (imports-report.txt)"
-    event(f"{summary}.", phase="normal-maps", current=len(sources), total=len(sources))
+        summary += (f" Some custom maps were not used or updated. See the report for details ({len(notes):,} "
+                    f"{'entry' if len(notes) == 1 else 'entries'}): {report}")
+    event(summary, phase="normal-maps", current=len(sources), total=len(sources))
     return {**counts, "root": str(root)}
 
 
@@ -789,19 +872,21 @@ def channel_word(word: str) -> dict[str, str | int] | None:
 
 
 def read_sets(sets: Iterable[str]) -> tuple[list[dict], list[str]]:
-    """Every map file in the players' sets, top set first: its DAT path (from the first folder named ROM...), block,
+    """Every map file in the players' sets, top set first: its DAT path (from the first folder named ROM, ROM2...), block,
     texture label and channels. Only names are read here; links and junctions inside a set are not followed."""
     entries, problems = [], []
     for order, folder in enumerate(sets):
         root = Path(folder)
-        for directory, folders, files in os.walk(root):
+        before, stray = len(entries), []
+        for directory, folders, files in os.walk(
+                root, onerror=lambda error: problems.append(f"Skipped: Folder could not be read: {error.filename}")):
             folders[:] = [name for name in folders if not (os.path.islink(os.path.join(directory, name)) or
                                                            os.path.isjunction(os.path.join(directory, name)))]
             parts = Path(directory).relative_to(root).parts
-            at = next((i for i, part in enumerate(parts) if part.upper().startswith("ROM")), None)
-            if at is None:
-                continue
-            dat = "/".join(parts[at:]).lower() + ".dat"
+            at = next((i for i, part in enumerate(parts) if ROM_FOLDER.fullmatch(part)), None)
+            if at is None and ROM_FOLDER.fullmatch(root.name):   # (the ROM folder itself was chosen)
+                parts, at = (root.name, *parts), 0
+            dat = "/".join(parts[at:]).lower() + ".dat" if at is not None else None
             for file in files:
                 path = Path(directory, file)
                 if path.suffix.lower() not in IMPORT_EXTENSIONS:
@@ -809,15 +894,54 @@ def read_sets(sets: Iterable[str]) -> tuple[list[dict], list[str]]:
                 words = path.stem.split(" ")
                 if words[-1].lower() == "color":   # (a copied browse folder's colour picture: a colour belongs in a DAT)
                     continue
+                if dat is None:
+                    stray.append(path)
+                    continue
                 channels = channel_word(words[-1]) if len(words) >= 3 and words[0].isdigit() else None
                 if channels is None:
-                    problems.append(f"Not used, not named '<block> <texture> <map>' with a map word known: {path}")
+                    problems.append("Skipped: File name is not '<block> <texture> <map type>' with a known map type: "
+                                    f"{path}")
                     continue
                 stat = path.stat()
                 entries.append({"path": str(path), "dat": dat, "block": int(words[0]), "label": " ".join(words[1:-1]),
                                 "set": order, "packed": words[-1].lower() not in IMPORT_WORDS, "channels": channels,
                                 "sig": [stat.st_size, stat.st_mtime_ns]})
+        # (a screenshot beside a working set is not worth a word; a map is, and so is a folder with nothing usable)
+        problems += [f"Skipped: File is outside the ROM folder structure: {path}" for path in stray
+                     if len(entries) == before or channel_word(path.stem.split(" ")[-1])]
     return entries, problems
+
+
+def _dat_path(source: dict) -> str:
+    """A DAT's path from its ROM folder on, as read_sets spells it (an added pack may hold its ROM folder deeper)."""
+    parts = str(source.get("relativePath") or Path(source["path"]).name).replace("\\", "/").lower().split("/")
+    return "/".join(parts[next((i for i, part in enumerate(parts) if ROM_FOLDER.fullmatch(part)), 0):])
+
+
+def _read_dats(store: Store, sources: list[dict], wanted: set[str]) -> None:
+    """Note the textures of the DATs the player's maps name, where no run has read them yet. Nothing counts as done,
+    so the run itself still makes their maps; it also reports a DAT that can't be read."""
+    for source in sources:
+        if _dat_path(source) not in wanted:
+            continue
+        try:
+            identity = source_identity(source)
+            if identity in store.dats:
+                continue
+            listed = [[block, name, key, width, height]
+                      for block, name, width, height, dxt3, payload in surface_textures(Path(source["path"]).read_bytes())
+                      if (key := dxt_key(width, height, dxt3, payload)) is not None]
+        except (OSError, ValueError):
+            continue
+        store.record_dat({"id": identity, "file": _dat_path(source), "textures": listed, "done": {}})
+
+
+def _kept_imports(store: Store, entries: list[dict], missing: Iterable[str]) -> set[tuple[str, str]]:
+    """The maps in use to keep while one of the person's folders can't be found: those that came from it, and those
+    still in a set (the folder may hold the DATs they belong to)."""
+    folders, listed = [Path(folder) for folder in missing], {entry["path"] for entry in entries}
+    return {slot for slot, row in store.imports.items() if folders and
+            (row["path"] in listed or any(Path(row["path"]).is_relative_to(folder) for folder in folders))}
 
 
 def match_imports(entries: list[dict], store: Store, sources: list[dict]
@@ -834,7 +958,7 @@ def match_imports(entries: list[dict], store: Store, sources: list[dict]
             continue
         if not row:
             continue
-        dat = str(source.get("relativePath") or Path(source["path"]).name).replace("\\", "/").lower()
+        dat = _dat_path(source)
         here: dict[str, list[tuple[int, str]]] = {}
         for block, name, key, *size in row["textures"]:
             here.setdefault(_view_label(name).lower(), []).append((int(block), key))
@@ -850,7 +974,7 @@ def match_imports(entries: list[dict], store: Store, sources: list[dict]
                 next((key for block, key in found if block == entry["block"]), found[0][1])
                 for found in slots.get((entry["dat"], entry["label"].lower()), [])}
         if not keys:
-            lines.append(f"Matched no texture: {entry['path']}")
+            lines.append(f"{NO_MATCH}: {entry['path']}")
             continue
         rank = (entry["set"], entry["packed"])
         for key in keys:
@@ -896,16 +1020,22 @@ def _channel(picture: np.ndarray, take: str | int, channel: str, invert: bool) -
 
 
 def _forget_pack(root: Path, key: str) -> None:
-    """Drop a texture's XIris files so the next pack write makes them again from what it now uses."""
+    """Drop a texture's XIris files so the next pack write makes them again from what it now uses. PermissionError
+    when the game or another program has one open."""
     for suffix in ("vmat", "vhgt"):
         (root / "xiris" / "maps" / key[:2] / f"{key}.{suffix}").unlink(missing_ok=True)
 
 
-def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict[str, tuple[int, int]]
-                  ) -> tuple[int, list[str]]:
+def _disk_full(error: BaseException) -> bool:
+    return isinstance(error, OSError) and (error.errno == errno.ENOSPC or getattr(error, "winerror", None) in (39, 112))
+
+
+def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict[str, tuple[int, int]],
+                  keep: set[tuple[str, str]] = frozenset()) -> tuple[int, list[str]]:
     """Texture Foundry's own copy of each chosen map, remade when its file changes and removed when it goes, and a
-    normal map made from a player's height where they bring no normal. Returns how many textures use the player's
-    maps and the report's lines."""
+    normal map made from a player's height where they bring no normal. A file that can't be read just now (open
+    elsewhere, a lost network folder) keeps its earlier copy, as do the slots in `keep`; a full disk stops the run.
+    Returns how many textures use the player's maps and the report's lines."""
     from PIL import Image
     old, rows, lines = store.imports, {}, []
     last: tuple[str, np.ndarray | Exception] | None = None   # (only the latest picture: a set can be many GB)
@@ -941,13 +1071,24 @@ def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict
                 _save_png(_channel(picture, mine["take"], channel, mine["invert"]), target)
                 copies[copy] = target
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
-            lines.append(f"Not used: {path}: {error}")
+            if _disk_full(error):
+                raise
+            # (Windows reports a file it can't open with an error number; a damaged picture has none)
+            if getattr(error, "errno", None) is not None and (key, channel) in old and target.is_file():
+                rows[(key, channel)] = old[(key, channel)]
+                lines.append(f"Could not update this map. The previous version is still in use: {path}: {error}")
+            else:
+                lines.append(f"Skipped: {path}: {error}")
             continue
-        _forget_pack(store.root, key)
+        with contextlib.suppress(PermissionError):   # (the new copy is newer than the pack's file, so it is remade)
+            _forget_pack(store.root, key)
         rows[(key, channel)] = row
         if time.monotonic() - saved > 30:   # (a run stopped here goes on from this point)
             store.save_imports({**old, **rows})
             saved = time.monotonic()
+    for slot in keep - rows.keys():
+        if store.imported(*slot).is_file():
+            rows[slot] = old[slot]
     for (key, channel), row in list(rows.items()):
         if channel != "height" or (key, "normal") in rows:
             continue
@@ -956,15 +1097,22 @@ def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict
         if old.get((key, "normal")) != made or not target.is_file():
             if _unreadable(store.imported(key, "height")):   # our copy is damaged: left out, the next run copies it again
                 del rows[(key, "height")]
-                lines.append(f"Not used this time, Texture Foundry's copy was damaged: {row['path']}")
+                lines.append("Skipped this time: The imported copy of this map was damaged. The next run imports it "
+                             f"again: {row['path']}")
                 continue
             with Image.open(store.imported(key, "height")) as image:
                 _save_png(normal_from_height(np.asarray(image, dtype=np.float32) / 65535), target)
-            _forget_pack(store.root, key)
+            with contextlib.suppress(PermissionError):
+                _forget_pack(store.root, key)
         rows[(key, "normal")] = made
     for key, channel in old.keys() - rows.keys():
-        store.imported(key, channel).unlink(missing_ok=True)
-        _forget_pack(store.root, key)
+        try:
+            _forget_pack(store.root, key)
+            store.imported(key, channel).unlink(missing_ok=True)
+        except PermissionError:   # (open in another program: still used, and removed by the next run)
+            rows[(key, channel)] = old[(key, channel)]
+            lines.append("Could not remove the imported copy of this map because another program is using it. The "
+                         f"next run will try again: {old[(key, channel)]['path']}")
     store.save_imports(rows)
     return len({key for key, _ in rows}), lines
 
@@ -972,7 +1120,8 @@ def apply_imports(store: Store, chosen: dict[tuple[str, str], dict], sizes: dict
 def sync_views(store: Store, sources: list[dict], views_root: Path) -> int:
     """Make <views_root>/<view>/<DAT folder>/<block> <texture> <type>.png hard links to the store for every
     source with a view (the maps in use, the player's or Texture Foundry's, and the colour pictures), and remove the
-    ones no longer wanted. Only files named like ours are ever removed."""
+    ones no longer wanted. Only files named like ours are ever removed. A file or folder open in another program stays
+    as it is until the next run."""
     wanted: dict[Path, Path] = {}
     for source in sources:
         view = source.get("view")
@@ -991,16 +1140,19 @@ def sync_views(store: Store, sources: list[dict], views_root: Path) -> int:
                 if target is not None and target.is_file():
                     wanted[folder / _view_name(int(block), name, view_type)] = target
     views_root.mkdir(parents=True, exist_ok=True)
-    (views_root / "README.txt").write_text(README_TEXT, encoding="utf-8")
+    with contextlib.suppress(PermissionError):
+        (views_root / "README.txt").write_text(README_TEXT, encoding="utf-8")
     for directory, _, files in os.walk(views_root, topdown=False):
         for file in files:
             path = Path(directory) / file
             if file.endswith(VIEW_SUFFIXES):
                 target = wanted.get(path)
                 if target is None or not os.path.samefile(path, target):
-                    path.unlink()
+                    with contextlib.suppress(PermissionError):
+                        path.unlink()
         if Path(directory) != views_root and not os.listdir(directory):
-            os.rmdir(directory)
+            with contextlib.suppress(PermissionError):
+                os.rmdir(directory)
     made = 0
     for path, target in wanted.items():
         if path.exists():
@@ -1225,7 +1377,10 @@ def write_xiris_pack(root: Path, texconv: Path, event: Callable[..., None] = lam
                     target.parent.mkdir(parents=True, exist_ok=True)
                     temporary = target.with_name(target.name + ".tmp")
                     temporary.write_bytes(magic + struct.pack("<IIII", 1, width, height, levels) + body)
-                    os.replace(temporary, target)
+                    try:
+                        os.replace(temporary, target)
+                    except PermissionError:   # (open in the game: the next run writes it)
+                        temporary.unlink(missing_ok=True)
         return damaged
 
     damaged: set[Path] = set()
@@ -1250,9 +1405,14 @@ def write_xiris_pack(root: Path, texconv: Path, event: Callable[..., None] = lam
     return len(present)
 
 
-def prune(sources: list[dict], root: Path, *, views_root: Path | None = None, texconv: Path | None = None) -> dict:
+def prune(sources: list[dict], root: Path, *, views_root: Path | None = None, texconv: Path | None = None,
+          missing: Iterable[str] = ()) -> dict:
     """Remove the maps (Texture Foundry's, its copies of the player's, and colour pictures) no current source uses.
-    Refuses while a source hasn't been read yet, since its textures aren't known; a normal run first fixes that."""
+    Refuses while a source hasn't been read yet, since its textures aren't known (a normal run first fixes that), or
+    while one of the person's folders can't be found (an unplugged drive), since its maps would look unused."""
+    if missing := list(missing):
+        raise RuntimeError("No maps were removed. Reconnect the missing folder or remove it from the list, then try "
+                           f"again: {missing[0]}")
     store = Store(root)
     identities = set()
     for source in sources:

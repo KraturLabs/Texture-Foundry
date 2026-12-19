@@ -82,6 +82,26 @@ public sealed class LibraryWindowReviewFixTests
     }
 
     [Fact]
+    public void ChangingNormalMapsRestartsTheRunAndEnhanceResumesTheOneItStopped()
+    {
+        var maps = Source("LibraryWindow.NormalMaps.cs");
+        Assert.Contains("RestartNormalMapsAsync()", Method(maps, "private void NormalMapsCheckBox_Changed("));
+        Assert.Contains("!imported", Method(maps, "private async Task MakeNormalMapsAsync("));
+        Assert.Contains("if (await StopNormalMapsAsync()) _normalMapsWaiting = true;",
+            Window("private async Task RunEnhancementAsync("));
+    }
+
+    [Fact]
+    public void AChangedGameFileIsExplainedInTheWorkersOwnWords()
+    {
+        // The worker says "The source DAT changed after this job was created; analysis refused."
+        var explain = Window("private static string FriendlyEnhancementFailure(");
+        Assert.Contains("error.Contains(\"source DAT\", StringComparison.OrdinalIgnoreCase) &&\n            " +
+                        "error.Contains(\"changed\", StringComparison.OrdinalIgnoreCase)", explain);
+        Assert.Contains("Choose Check installations, then select the content again.", explain);
+    }
+
+    [Fact]
     public void AddingAMapFolderSkipsProtectedFolders()
     {
         var window = Source("NormalMapsWindow.xaml.cs");

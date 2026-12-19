@@ -300,6 +300,13 @@ public sealed partial class FederatedLibrary : IDisposable
         Directory.CreateDirectory(ViewRoot);
         DatabasePath = Path.Combine(Root, "library.sqlite3");
         FederatedLibraryMigration.RecoverAndMigrateIfNeeded(Root, DatabasePath);
+        if (new FileInfo(DatabasePath) is { Exists: false } or { Length: 0 } &&
+            Directory.EnumerateFiles(ObjectRoot, "*", SearchOption.AllDirectories).Any())
+        {
+            // Opening would create a new, empty library that knows none of the saved textures.
+            throw new InvalidDataException(
+                LibraryDatabaseErrors.CannotOpen($"The library file is missing or empty: {DatabasePath}"));
+        }
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = DatabasePath,

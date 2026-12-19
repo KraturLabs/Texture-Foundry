@@ -2393,6 +2393,7 @@ public sealed partial class FederatedLibrary
             "deep-verify", 0, required.Count,
             $"Deep-checking {required.Count:N0} saved objects."));
         var verified = new System.Collections.Concurrent.ConcurrentBag<(string Sha, long Bytes, long Mtime)>();
+        var damaged = new System.Collections.Concurrent.ConcurrentBag<string>();
         var completed = 0;
         long byteCount = 0;
         await Task.Run(() => RunParallel(() => Parallel.ForEach(required,
@@ -2405,13 +2406,25 @@ public sealed partial class FederatedLibrary
             {
                 var path = ObjectPath(sha);
                 var info = new FileInfo(path);
-                if (!info.Exists || !FileHash.Sha256(path).Equals(sha, StringComparison.OrdinalIgnoreCase))
+                bool intact;
+                try
                 {
-                    throw new InvalidDataException($"Library object {sha} is missing or corrupt.");
+                    intact = info.Exists && FileHash.Sha256(path).Equals(sha, StringComparison.OrdinalIgnoreCase);
                 }
-                info.Refresh();
-                verified.Add((sha, info.Length, info.LastWriteTimeUtc.Ticks));
-                Interlocked.Add(ref byteCount, info.Length);
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    intact = false;
+                }
+                if (intact)
+                {
+                    info.Refresh();
+                    verified.Add((sha, info.Length, info.LastWriteTimeUtc.Ticks));
+                    Interlocked.Add(ref byteCount, info.Length);
+                }
+                else
+                {
+                    damaged.Add(sha);
+                }
                 var done = Interlocked.Increment(ref completed);
                 if (done % 25 == 0 || done == required.Count)
                 {
@@ -2421,8 +2434,42 @@ public sealed partial class FederatedLibrary
                 }
             })), cancellationToken);
         RecordVerifiedObjects(verified);
+        if (!damaged.IsEmpty)
+        {
+            var names = damaged.SelectMany(SavedObjectNames).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            const int shown = 20;
+            throw new InvalidDataException(
+                $"{damaged.Count:N0} of {required.Count:N0} saved textures are missing, damaged, or unreadable. Enhance the " +
+                "listed content again using the same Detail and Color settings to repair them.\n\n" +
+                string.Join("\n", names.Take(shown)) +
+                (names.Length > shown ? $"\n…and {names.Length - shown:N0} more" : ""));
+        }
         return new LibraryObjectVerificationSummary(
             required.Count, byteCount, DateTimeOffset.UtcNow - started);
+    }
+
+    /// <summary>What a saved object is to the user: the game files it stands in for, with Detail and Color.</summary>
+    private IEnumerable<string> SavedObjectNames(string sha)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = """
+            SELECT i.relative_path, json_extract(b.provenance_json,'$.recipeId')
+            FROM built_dat_variants b JOIN installation_inventory i ON i.sha256=b.source_dat_sha256
+            WHERE b.object_sha256=$sha
+            UNION SELECT relative_path, NULL FROM pack_membership
+            WHERE object_sha256=$sha AND NOT EXISTS(SELECT 1 FROM built_dat_variants WHERE object_sha256=$sha);
+            """;
+        command.Parameters.AddWithValue("$sha", sha);
+        using var reader = command.ExecuteReader();
+        var names = new List<string>();
+        while (reader.Read())
+        {
+            names.Add(reader.IsDBNull(1)
+                ? reader.GetString(0)
+                : $"{reader.GetString(0)} ({BuildVariants.FriendlyName(reader.GetString(1))})");
+        }
+        return names.Count > 0 ? names : [$"Saved file {sha[..12]}"];
     }
 
     public string? CurrentPackGenerationRoot()

@@ -58,7 +58,7 @@ public partial class App : Application
             FoundryMessageWindow.ShowMessage(
                 null,
                 "Texture Foundry could not start",
-                $"{error.Message}\n\n{log}",
+                $"{LibraryDatabaseErrors.FriendlyMessage(error)}\n\n{log}",
                 FoundryMessageKind.Error);
             Shutdown(-1);
         }

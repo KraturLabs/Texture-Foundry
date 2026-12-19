@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace FFXITextureLab.Core;
 
@@ -11,7 +12,8 @@ public sealed record NormalMapSource(string Path, string RelativePath, string? S
 /// <summary>One normal-map worker run: its sources, the store and link folders, whether the XIris pack is kept,
 /// whether maps made with an older recipe are made again, or (Prune) whether unused maps are removed instead. Sets
 /// are folders that may hold players' own maps, top first; Generate says whether the AI makes maps (Make normal maps)
-/// and Colors whether each texture's colour picture is kept.</summary>
+/// and Colors whether each texture's colour picture is kept. Missing are the added folders that can't be found now:
+/// the maps taken from them are kept, and nothing is cleaned up.</summary>
 public sealed record NormalMapJob(
     IReadOnlyList<NormalMapSource> Sources,
     string StoreRoot,
@@ -21,7 +23,8 @@ public sealed record NormalMapJob(
     bool Prune = false,
     IReadOnlyList<string>? Sets = null,
     bool Generate = true,
-    bool Colors = false);
+    bool Colors = false,
+    IReadOnlyList<string>? Missing = null);
 
 /// <summary>normal_maps.status: maps per type, maps made with an older recipe, bytes on disk.</summary>
 public sealed record NormalMapStatus(
@@ -195,6 +198,14 @@ public sealed partial class FederatedLibrary
         return sources;
     }
 
+    /// <summary>Added folders that can't be found now, such as on an unplugged drive.</summary>
+    public IReadOnlyList<string> MissingNormalMapFolders() =>
+        NormalMapFolders.Where(folder => !Directory.Exists(folder)).Select(Path.GetFullPath).ToArray();
+
+    /// <summary>Whether the store holds copies of players' own maps (the file stays, empty, once they are gone).</summary>
+    public bool HasImportedMaps =>
+        new FileInfo(Path.Combine(NormalMapRoot, "imports.jsonl")) is { Exists: true, Length: > 0 };
+
     /// <summary>Folders that may hold players' own maps, top first: the added folders, then the enabled games' other
     /// XIPivot packs when those are included. Texture Foundry's own map folders are never read as a set.</summary>
     public IReadOnlyList<string> NormalMapSets()
@@ -273,14 +284,26 @@ public sealed partial class FederatedLibrary
         IEnumerable<string> files;
         try
         {
-            files = Directory.EnumerateFiles(folder, "*.DAT", SearchOption.AllDirectories).ToArray();
+            // (one protected subfolder must not make the whole folder count as empty)
+            files = Directory.EnumerateFiles(folder, "*.DAT", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                AttributesToSkip = 0,
+            }).ToArray();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return [];
         }
+        // The ROM folder itself may have been chosen: its name is part of a DAT's path.
+        var root = Path.TrimEndingDirectorySeparator(folder);
+        if (Regex.IsMatch(Path.GetFileName(root), @"^ROM\d*$", RegexOptions.IgnoreCase))
+        {
+            root = Path.GetDirectoryName(root) ?? root;
+        }
         return files.Select(file => new NormalMapSource(
-            file, Path.GetRelativePath(folder, file).Replace('\\', '/'), null, view));
+            file, Path.GetRelativePath(root, file).Replace('\\', '/'), null, view));
     }
 
     private static string SafeViewName(string name)

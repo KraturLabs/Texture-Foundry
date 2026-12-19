@@ -26,8 +26,23 @@ public static class LibraryDatabaseErrors
                error.InnerException is not null && IsLockContention(error.InnerException);
     }
 
+    private static bool IsDamaged(Exception error) =>
+        error is SqliteException { SqliteErrorCode: 11 or 26 } ||   // SQLITE_CORRUPT, SQLITE_NOTADB
+        error.InnerException is not null && IsDamaged(error.InnerException);
+
+    /// <summary>Renaming the storage folder is offered as starting over, never as a repair.</summary>
+    public static string CannotOpen(string reason) =>
+        "Your texture library could not be opened. Your saved textures have not been deleted.\n\n" +
+        "If you have a backup of the library.sqlite3 file, restore it before starting Texture Foundry again.\n\n" +
+        "Without a backup, you can start over with an empty library: close Texture Foundry and rename the work\\storage " +
+        "folder. This does not repair your library. The renamed folder keeps your previous textures, but Texture " +
+        "Foundry can no longer use them, and you will need to add your games and enhance textures again.\n\n" +
+        $"Reason: {reason}";
+
     public static string FriendlyMessage(Exception error) =>
-        IsLockContention(error) ? LibraryDatabaseBusyException.UserMessage : error.Message;
+        IsLockContention(error) ? LibraryDatabaseBusyException.UserMessage :
+        IsDamaged(error) ? CannotOpen($"work\\storage\\library.sqlite3 is damaged. {error.Message}") :
+        error.Message;
 }
 
 public static class InstallationActionAvailability

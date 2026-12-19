@@ -680,6 +680,7 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
             xiris = job.Xiris,
             remakeOlder = job.RemakeOlder,
             sets = job.Sets ?? [],
+            missing = job.Missing ?? [],
             generate = job.Generate,
             colors = job.Colors,
             sources = job.Sources.Select(source => new

@@ -369,10 +369,12 @@ def test_without_the_ai_a_run_takes_in_players_maps_and_colour_pictures(tmp_path
     def no_ai(rgb: np.ndarray) -> np.ndarray:
         raise AssertionError("the model ran")
 
+    said: list[str] = []
     result = make_normal_maps([source], root, views_root=views, depth=no_ai, sets=[str(tmp_path / "set")],
-                              generate=False, colors=True)
+                              generate=False, colors=True, event=lambda message, **details: said.append(message))
     wall, wide = dxt_key(8, 8, False, TWO_COLOUR_8X8), dxt_key(16, 8, False, WIDE_16X8)
     assert result["your_maps"] == 1 and result["made"] == 0 and not list((root / "normals").iterdir())
+    assert said[-1] == "Custom maps used on 1 texture."
     assert np.asarray(Image.open(root / "imports" / "normal" / f"{wall}.png"))[..., 2].min() == 255   # flat height
     assert Image.open(root / "colors" / f"{wide}.png").size == (16, 8)
     folder = views / "FFXI" / "Pack" / "ROM" / "1" / "35"
@@ -614,6 +616,20 @@ def test_a_log_cut_short_does_not_swallow_the_next_line(tmp_path: Path) -> None:
     assert set(Store(tmp_path).dats) == {"a", "c"}
 
 
+@pytest.mark.parametrize("log", ["maps.jsonl", "dats.jsonl", "imports.jsonl"])
+def test_a_damaged_log_line_costs_only_what_it_says(tmp_path: Path, log: str) -> None:
+    source, root = _wall_iwa_wide(tmp_path), tmp_path / "store"
+    _picture(tmp_path / "set" / "ROM" / "1" / "35" / "000 wall roughness.png", 200)
+    run = lambda: make_normal_maps([source], root, depth=_luma_depth([]), sets=[str(tmp_path / "set")])  # noqa: E731
+    run()
+    first, *rest = (root / log).read_bytes().splitlines(keepends=True)
+    (root / log).write_bytes(b"\xff\xfe\x80" + first[3:] + b"".join(rest) + b"0\n")
+    result = run()
+    assert result["failed"] == 0 and result["your_maps"] == 1
+    assert len(Store(root).maps) == 6 and len(list((root / "normals").glob("*.png"))) == 3
+    assert run()["existing_dats"] == 1   # (whole again: nothing left to do)
+
+
 def test_players_pictures_are_read_once_one_at_a_time_and_progress_is_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -643,6 +659,110 @@ def test_players_pictures_are_read_once_one_at_a_time_and_progress_is_kept(
     assert reads == ["000 wall orm.png", "001 iwa orm.png", "002 wide roughness.png"]
     assert result["your_maps"] == 2 and saves == [1, 2, 3, 4, 5, 6, 6]
     assert "a huge picture" in (tmp_path / "store" / "imports-report.txt").read_text(encoding="utf-8")
+
+
+def test_a_rom_folder_itself_is_a_set_and_maps_outside_one_are_reported(tmp_path: Path) -> None:
+    from ffxi_texture_lab.normal_maps import _dat_path, read_sets
+
+    inside, shot = tmp_path / "set" / "rom" / "1" / "35" / "000 wall normal.png", tmp_path / "set" / "shot.png"
+    stray = tmp_path / "set" / "Romaeve" / "1" / "35" / "000 wall normal.png"   # (no ROM folder, only named like one)
+    for path in (inside, shot, stray):
+        _picture(path, 128)
+    assert [entry["dat"] for entry in read_sets([str(tmp_path / "set" / "rom")])[0]] == ["rom/1/35.dat"]
+    entries, problems = read_sets([str(tmp_path / "set")])
+    assert [entry["path"] for entry in entries] == [str(inside)]
+    assert problems == [f"Skipped: File is outside the ROM folder structure: {stray}"]
+    assert _dat_path({"path": "x", "relativePath": "NextHD/ROM/1/35.DAT"}) == "rom/1/35.dat"
+    assert len(read_sets([str(stray.parent)])[1]) == 1   # (nothing usable in the chosen folder: said, not ignored)
+
+
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+def test_players_maps_are_in_xiris_before_the_ai_runs_and_a_refused_height_leaves_it_the_texture(tmp_path: Path) -> None:
+    source = _wall_iwa_wide(tmp_path)
+    folder, root = tmp_path / "set" / "ROM" / "1" / "35", tmp_path / "store"
+    _picture(folder / "000 wall normal.png", (128, 128, 255), mode="RGB")
+    _picture(folder / "001 iwa height.png", 30000, (8, 4))   # wrong proportions
+    wall = dxt_key(8, 8, False, TWO_COLOUR_8X8)
+
+    class Stopped(BaseException):
+        pass
+
+    def stop(rgb: np.ndarray) -> np.ndarray:
+        assert (root / "xiris" / "maps" / wall[:2] / f"{wall}.vmat").is_file()
+        raise Stopped
+
+    with pytest.raises(Stopped):
+        make_normal_maps([source], root, texconv=TEXCONV, depth=stop, sets=[str(tmp_path / "set")])
+    calls: list[int] = []
+    result = make_normal_maps([source], root, texconv=TEXCONV, depth=_luma_depth(calls), sets=[str(tmp_path / "set")])
+    assert result["made"] == len(calls) == 3 and result["your_maps"] == 1 and result["xiris_maps"] == 3
+
+
+def test_an_unplugged_folder_keeps_its_maps_and_stops_a_clean_up(tmp_path: Path) -> None:
+    source = _wall_iwa_wide(tmp_path)
+    folder, root = tmp_path / "set", tmp_path / "store"
+    _picture(folder / "ROM" / "1" / "35" / "000 wall roughness.png", 200)
+    make_normal_maps([source], root, depth=_luma_depth([]), sets=[str(folder)])
+    copy = root / "imports" / "roughness" / f"{dxt_key(8, 8, False, TWO_COLOUR_8X8)}.png"
+
+    result = make_normal_maps([source], root, depth=_luma_depth([]), missing=[str(folder)])
+    assert result["your_maps"] == 1 and copy.is_file()
+    with pytest.raises(RuntimeError, match="No maps were removed"):
+        prune([], root, missing=[str(folder)])
+    make_normal_maps([source], root, depth=_luma_depth([]))   # (taken off the list: its maps go)
+    assert not copy.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file locking")
+@pytest.mark.skipif(not TEXCONV.is_file(), reason="needs tools/texconv.exe")
+def test_a_map_open_in_another_program_stops_nothing_and_is_never_lost(tmp_path: Path) -> None:
+    source = _wall_iwa_wide(tmp_path)
+    mine = tmp_path / "set" / "ROM" / "1" / "35" / "000 wall roughness.png"
+    root, views = tmp_path / "store", tmp_path / "views"
+    wall = dxt_key(8, 8, False, TWO_COLOUR_8X8)
+    copy, linked = root / "imports" / "roughness" / f"{wall}.png", views / "FFXI" / "Pack" / "ROM" / "1" / "35"
+    value = lambda: int(np.asarray(Image.open(copy))[0, 0])  # noqa: E731
+
+    def run(**options) -> dict:
+        return make_normal_maps([source], root, views_root=views, texconv=TEXCONV, depth=_luma_depth([]), **options)
+
+    _picture(mine, 200)
+    run(sets=[str(tmp_path / "set")])
+    _picture(mine, 50)
+    with copy.open("rb"), (linked / "000 wall roughness.png").open("rb"):   # the copy in use
+        assert run(sets=[str(tmp_path / "set")])["xiris_maps"] == 3 and value() == 200
+        assert "previous version is still in use" in (root / "imports-report.txt").read_text(encoding="utf-8")
+        run()   # the folder was taken off the list
+        assert copy.is_file()
+    run(sets=[str(tmp_path / "set")])
+    assert value() == 50
+    _picture(mine, 90)
+    with (root / "xiris" / "maps" / wall[:2] / f"{wall}.vmat").open("rb"):   # open in the game
+        run(sets=[str(tmp_path / "set")])
+    run(sets=[str(tmp_path / "set")])
+    vmat = (root / "xiris" / "maps" / wall[:2] / f"{wall}.vmat").read_bytes()
+    assert abs(vmat[20 + 4 * 16 + 16] - 90) <= 1
+    run()
+    assert not copy.exists() and not (linked / "000 wall roughness.png").exists()
+
+
+def test_a_full_disk_stops_the_run_and_keeps_the_earlier_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ffxi_texture_lab import normal_maps
+
+    source = _wall_iwa_wide(tmp_path)
+    mine, root = tmp_path / "set" / "ROM" / "1" / "35" / "000 wall roughness.png", tmp_path / "store"
+    _picture(mine, 200)
+    make_normal_maps([source], root, depth=_luma_depth([]), sets=[str(tmp_path / "set")])
+    _picture(mine, 50)
+
+    def full(descriptor: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(normal_maps.os, "fsync", full)
+    with pytest.raises(OSError, match="No space left"):
+        make_normal_maps([source], root, depth=_luma_depth([]), sets=[str(tmp_path / "set")])
+    copy = root / "imports" / "roughness" / f"{dxt_key(8, 8, False, TWO_COLOUR_8X8)}.png"
+    assert (np.asarray(Image.open(copy)) == 200).all() and not list(root.rglob("*.tmp.png"))
 
 
 def test_capacity_for_normal_maps_uses_directmls_own_budget() -> None:

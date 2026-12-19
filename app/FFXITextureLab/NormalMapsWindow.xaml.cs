@@ -19,7 +19,11 @@ public partial class NormalMapsWindow : Window
         InitializeComponent();
         Owner = owner;
         _owner = owner;
-        Loaded += async (_, _) => await RefreshAsync();
+        Loaded += async (_, _) =>
+        {
+            await RefreshAsync();
+            await ShowOutcomeAsync();   // (the Enhance page has room for one short line and sends people here)
+        };
     }
 
     private FederatedLibrary Library => _owner.NormalMapLibrary;
@@ -68,7 +72,8 @@ public partial class NormalMapsWindow : Window
         FoldersPanel.Children.Clear();
         foreach (var folder in Library.NormalMapFolders)
         {
-            FoldersPanel.Children.Add(Row(folder, null, "Remove", () => RemoveFolder(folder)));
+            FoldersPanel.Children.Add(Row(folder,
+                Directory.Exists(folder) ? null : "This folder is unavailable. Any maps imported from it have been kept.", "Remove", () => RemoveFolder(folder)));
         }
         if (FoldersPanel.Children.Count == 0)
         {
@@ -98,7 +103,7 @@ public partial class NormalMapsWindow : Window
     {
         if (!Directory.Exists(Library.NormalMapRoot))
         {
-            StorageText.Text = "No normal maps generated yet.";
+            StorageText.Text = "No normal or height maps saved yet.";
             OlderPanel.Visibility = Visibility.Collapsed;
             return;
         }
@@ -109,9 +114,9 @@ public partial class NormalMapsWindow : Window
             var normals = status.Maps.GetValueOrDefault("normal");
             var heights = status.Maps.GetValueOrDefault("height");
             StorageText.Text = normals + heights == 0
-                ? "No normal maps generated yet."
+                ? "No normal or height maps saved yet."
                 : $"{normals:N0} normal maps and {heights:N0} height maps ({status.Bytes / (double)(1L << 30):0.0} GB).";
-            OlderText.Text = $"{status.Older:N0} maps were made with an older version of the recipe.";
+            OlderText.Text = $"{status.Older:N0} saved maps can be regenerated using the current method.";
             OlderPanel.Visibility = status.Older > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception error)
@@ -179,14 +184,14 @@ public partial class NormalMapsWindow : Window
 
     private async void AddFolderButton_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog { Title = "Select a folder of FFXI game files or your own maps (it should contain ROM folders)" };
+        var dialog = new OpenFolderDialog { Title = "Select a folder containing ROM folders with DAT files or custom maps" };
         if (dialog.ShowDialog(this) != true) return;
         var folder = dialog.FolderName;
         if (Library.IsNormalMapFolder(folder))
         {
-            FoundryMessageWindow.ShowMessage(this, "That's Texture Foundry's own folder",
-                $"Texture Foundry rebuilds the {FederatedLibrary.NormalMapViewFolderName} folder after each run. Copy " +
-                "the maps you want to change to a folder of your own, edit them there, and add that folder.");
+            FoundryMessageWindow.ShowMessage(this, "Choose a separate custom map folder",
+                $"The {FederatedLibrary.NormalMapViewFolderName} folder links to Texture Foundry’s saved maps. Do not edit files here. Copy " +
+                "the maps to a separate folder, keeping the ROM structure and filenames. Edit the copies, then add your folder.");
             return;
         }
         bool usable;
@@ -208,8 +213,8 @@ public partial class NormalMapsWindow : Window
         }
         if (!usable)
         {
-            FoundryMessageWindow.ShowMessage(this, "No game files or maps there",
-                "That folder has no .DAT files and no PNG, TGA or TIFF maps. Select a folder that follows the game's ROM directory structure, such as an XIPivot pack.");
+            FoundryMessageWindow.ShowMessage(this, "No supported files found",
+                "Select the folder containing your ROM folders and either DAT files or PNG, TGA or TIFF images. A custom map folder does not need DAT files. Make sure the files are accessible.");
             return;
         }
         if (!TrySave(() =>
@@ -244,8 +249,8 @@ public partial class NormalMapsWindow : Window
         ActionText.Text = _owner.EnhancementRunning
             ? "Saved. It takes effect when Enhance ends."
             : Library.NormalMapsSaveColors
-            ? $"Saved. The colour pictures appear in the {FederatedLibrary.NormalMapViewFolderName} folder as color.png."
-            : "Saved. The colour pictures are being deleted.";
+            ? "Saved. Reference images will appear beside the maps, with filenames ending in color.png. These cannot be imported as replacement game textures."
+            : "Saved. The color reference images are being removed.";
         _ = RestartNormalMapsAsync();
     }
 
@@ -255,16 +260,25 @@ public partial class NormalMapsWindow : Window
             ? "Saved. It takes effect when Enhance ends."
             : Library.NormalMapsEnabled
             ? "Saved. Normal maps are being updated."
-            : "Saved. Your own maps are taken in now; turn on Make normal maps on the Enhance page to generate the rest.";
+            : "Saved. Importing your custom maps. To generate missing maps with AI, turn on Make normal maps on the Enhance page.";
         _ = RestartNormalMapsAsync();
     }
 
     private async Task RestartNormalMapsAsync(bool remakeOlder = false)
     {
-        await _owner.StopNormalMapsAsync();
-        _owner.StartNormalMaps(remakeOlder);
-        await _owner.NormalMapRun;
+        await _owner.RestartNormalMapsAsync(remakeOlder);
+        await ShowOutcomeAsync();
         if (IsVisible) await RefreshStorageAsync();   // (so an update that is done no longer offers itself)
+    }
+
+    private async Task ShowOutcomeAsync()
+    {
+        do await _owner.NormalMapRun;   // (connecting XIris at the end of a run starts another)
+        while (_owner.NormalMapsRunning);
+        if (IsVisible && !_owner.EnhancementRunning && _owner.NormalMapOutcome is { } outcome)
+        {
+            ActionText.Text = outcome;
+        }
     }
 
     private async Task XirisActionAsync(XirisInstall install)
@@ -300,7 +314,7 @@ public partial class NormalMapsWindow : Window
                     ? "XIris is connected. Its maps are prepared when Enhance ends."
                     : Library.NormalMapsEnabled
                     ? "XIris is connected. When the Enhance page says the normal maps are done, start the game to see them."
-                    : "XIris is connected. Turn on Make normal maps on the Enhance page to generate maps for it.";
+                    : "XIris is connected. Custom maps can be imported without AI generation. Turn on Make normal maps if you also want generated maps.";
                 _ = RestartNormalMapsAsync();
             }
         }
@@ -381,11 +395,11 @@ public partial class NormalMapsWindow : Window
     private async void DeleteAllButton_Click(object sender, RoutedEventArgs e)
     {
         if (WaitForEnhance()) return;
-        if (!FoundryMessageWindow.Confirm(this, "Delete all normal maps?",
-                $"This deletes every map and colour picture Texture Foundry made or copied, and the {FederatedLibrary.NormalMapViewFolderName} " +
-                "folder. Your own map folders are not touched. XIris installs using the maps go back to what they had " +
-                "before. The maps can be made again later.",
-                "Delete all normal maps"))
+        if (!FoundryMessageWindow.Confirm(this, "Delete saved material maps?",
+                $"This deletes all generated maps, imported copies of custom maps, saved color reference images, and the {FederatedLibrary.NormalMapViewFolderName} " +
+                "folder. Your original custom map folders are not changed. Connected XIris installations go back to their previous material folders. " +
+                "Maps can be generated or imported again later.",
+                "Delete saved material maps"))
         {
             return;
         }
@@ -403,7 +417,7 @@ public partial class NormalMapsWindow : Window
                 if (Directory.Exists(views)) Directory.Delete(views, recursive: true);
                 if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
             });
-            ActionText.Text = "All normal maps were deleted.";
+            ActionText.Text = "Saved material maps and reference images were deleted.";
         }
         catch (Exception error)
         {

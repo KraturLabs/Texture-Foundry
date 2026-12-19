@@ -4340,12 +4340,14 @@ def main() -> None:
                 return gpu_workload_policy(mode).pause_seconds(seconds)
 
             if args.prune:
-                result = prune(list(job["sources"]), root, views_root=views, texconv=texconv)
+                result = prune(list(job["sources"]), root, views_root=views, texconv=texconv,
+                               missing=list(job.get("missing") or []))
                 message = f"Removed {result['removed']:,} unused normal maps."
             else:
                 result = make_normal_maps(list(job["sources"]), root, views_root=views, texconv=texconv,
                                           remake_older=bool(job.get("remakeOlder")), event=_event,
                                           pause_after=pause_after, sets=list(job.get("sets") or []),
+                                          missing=list(job.get("missing") or []),
                                           generate=job.get("generate", True), colors=bool(job.get("colors")))
                 message = ""   # (no text: the run's own "N made, N failed" summary stays the last line shown)
             _event(message, kind="result", **result)

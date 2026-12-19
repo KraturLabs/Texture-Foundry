@@ -270,6 +270,78 @@ public sealed class TexturePackTests : IDisposable
     }
 
     [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void AnAddedRomFolderKeepsItsDatPathsAndOneProtectedSubfolderCostsOnlyItself()
+    {
+        Assert.False(_library.HasImportedMaps);
+        var rom = Path.Combine(_root, "Mine", "ROM");
+        var closed = Path.Combine(rom, "2");
+        Directory.CreateDirectory(Path.Combine(rom, "1"));
+        Directory.CreateDirectory(closed);
+        File.WriteAllText(Path.Combine(rom, "1", "40.DAT"), "dat");
+        var gone = Path.Combine(_root, "unplugged");
+        _library.NormalMapFolders = [rom, gone];
+        Assert.Equal([gone], _library.MissingNormalMapFolders());
+
+        var folder = new DirectoryInfo(closed);
+        var deny = new System.Security.AccessControl.FileSystemAccessRule(
+            new System.Security.Principal.SecurityIdentifier("S-1-1-0"),
+            System.Security.AccessControl.FileSystemRights.ListDirectory,
+            System.Security.AccessControl.AccessControlType.Deny);
+        var access = folder.GetAccessControl();
+        access.AddAccessRule(deny);
+        folder.SetAccessControl(access);
+        try
+        {
+            // (an elevated Git Bash ignores the rule, so there this only checks the path)
+            Assert.Equal("ROM/1/40.DAT", Assert.Single(_library.NormalMapSources()).RelativePath);
+        }
+        finally
+        {
+            access.RemoveAccessRule(deny);
+            folder.SetAccessControl(access);
+        }
+    }
+
+    [Fact]
+    public async Task TheTextureCheckNamesEveryDamagedFile()
+    {
+        foreach (var name in new[] { "ROM/1/35.DAT", "ROM/1/36.DAT", "ROM/1/37.DAT" })
+        {
+            var key = await Save(Source(name, "region:bastok"), name, BuildVariants.Standard4XSinglePass, Default, active: true);
+            var path = Path.Combine(_library.ObjectRoot, Object(key)[..2], Object(key));
+            if (name.EndsWith("36.DAT")) File.WriteAllText(path, "damaged");
+            if (name.EndsWith("37.DAT")) File.Delete(path);
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => _library.DeepVerifyLibraryObjectsAsync());
+
+        Assert.Contains("ROM/1/36.DAT (4x / Standard Color)", error.Message);
+        Assert.Contains("ROM/1/37.DAT (4x / Standard Color)", error.Message);
+        Assert.DoesNotContain("ROM/1/35.DAT", error.Message);
+    }
+
+    [Fact]
+    public void AMissingOrDamagedLibraryFileIsExplainedAndNeverReplacedByAnEmptyOne()
+    {
+        var root = Path.Combine(_root, "lost");
+        new FederatedLibrary(root).Dispose();
+        var database = Path.Combine(root, "library.sqlite3");
+        Directory.CreateDirectory(Path.Combine(root, "objects", "ab"));
+        File.WriteAllText(Path.Combine(root, "objects", "ab", "texture"), "saved");
+
+        File.WriteAllText(database, new string('x', 8192));
+        var damaged = Assert.ThrowsAny<Exception>(() => new FederatedLibrary(root));
+        Assert.Contains("is damaged", LibraryDatabaseErrors.FriendlyMessage(damaged));
+
+        File.WriteAllText(database, "");
+        Assert.Throws<InvalidDataException>(() => new FederatedLibrary(root));
+        File.Delete(database);
+        Assert.Contains("missing or empty", Assert.Throws<InvalidDataException>(() => new FederatedLibrary(root)).Message);
+        Assert.False(File.Exists(database));
+    }
+
+    [Fact]
     public async Task ActivePackDecidesStagingCandidatesPerGroup()
     {
         var env = Source("ROM/1/35.DAT", "region:bastok");
