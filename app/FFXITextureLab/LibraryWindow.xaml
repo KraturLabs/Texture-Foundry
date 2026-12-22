@@ -444,6 +444,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="72"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -515,7 +516,34 @@
             </Grid>
         </Border>
 
-        <Grid x:Name="PageHost" Grid.Row="1" Margin="42,30,42,34">
+        <Border x:Name="TextureUpdatePanel" Grid.Row="1" Visibility="Collapsed" Panel.ZIndex="5"
+                AutomationProperties.AutomationId="TextureUpdatePanel" Background="{StaticResource PanelBrush}"
+                BorderBrush="{StaticResource GoldBrush}" BorderThickness="0,0,0,2" Padding="24,10">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite">
+                    <TextBlock x:Name="TextureUpdateTitleText" AutomationProperties.AutomationId="TextureUpdateTitle"
+                               FontFamily="{StaticResource GeistSans}" FontWeight="SemiBold" FontSize="14"
+                               Foreground="{StaticResource InkBrush}"/>
+                    <TextBlock x:Name="TextureUpdateDetailText" AutomationProperties.AutomationId="TextureUpdateDetail"
+                               FontSize="12" Foreground="{StaticResource MutedTextBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    <ProgressBar x:Name="TextureUpdateProgress" Style="{StaticResource AppThinProgressBar}" Margin="0,7,0,1"
+                                 AutomationProperties.Name="{Binding Text, ElementName=TextureUpdateDetailText}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="24,0,0,0">
+                    <Button x:Name="UpdateTexturesButton" AutomationProperties.AutomationId="UpdateTexturesButton"
+                            Content="Update textures" Style="{StaticResource PrimaryButton}" Click="UpdateTexturesButton_Click"/>
+                    <Button x:Name="TextureUpdateLaterButton" AutomationProperties.AutomationId="TextureUpdateLaterButton"
+                            Content="Later" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" Click="TextureUpdateLaterButton_Click"/>
+                    <Button x:Name="StopTextureUpdateButton" AutomationProperties.AutomationId="StopTextureUpdateButton"
+                            Content="Stop" Style="{StaticResource SecondaryButton}" Click="StopTextureUpdateButton_Click"/>
+                    <Button x:Name="CloseTextureUpdateButton" AutomationProperties.AutomationId="CloseTextureUpdateButton"
+                            Content="Close" Style="{StaticResource SecondaryButton}" Click="CloseTextureUpdateButton_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid x:Name="PageHost" Grid.Row="2" Margin="42,30,42,34">
             <Grid x:Name="GamesPage" AutomationProperties.AutomationId="GamesPage">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 

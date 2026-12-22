@@ -1052,6 +1052,7 @@ public sealed class FederatedLibraryTests : IDisposable
         {
             Status = "completed",
             RestorationRecipe = ProcessReport.RefinedFourXRecipe,
+            AlphaRecipe = BuildReport.CurrentAlphaRecipe,
             Variant = BuildVariants.Enhanced4X,
             PackRoot = Path.GetDirectoryName(output)!,
             OutputDat = output,
@@ -1311,6 +1312,7 @@ public sealed class FederatedLibraryTests : IDisposable
             Variant = BuildVariants.Enhanced4XSinglePass,
             Scale = 4,
             RestorationRecipe = ProcessReport.RefinedFourXRecipe,
+            AlphaRecipe = BuildReport.CurrentAlphaRecipe,
             SourceSha256 = queuedItem.SourceDatSha256,
             PolicyMode = EnhancementPolicies.Default,
                     PolicyProfileSha256 = SavedVariantTestEvidence.PolicyIdentity,
@@ -1339,6 +1341,20 @@ public sealed class FederatedLibraryTests : IDisposable
         File.WriteAllText(invalidReportPath, JsonSerializer.Serialize(new BuildReport()));
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             library.RegisterBuiltDatAsync(queuedItem, build, invalidReportPath, "must-not-register"));
+        // A build from before the transparency fix (GitHub #13) is never registered.
+        var olderAlphaReportPath = Path.Combine(builtRoot, "older-alpha-report.json");
+        File.WriteAllText(olderAlphaReportPath, JsonSerializer.Serialize(new BuildReport
+        {
+            Status = build.Status, Variant = build.Variant, Scale = build.Scale,
+            RestorationRecipe = build.RestorationRecipe, SourceSha256 = build.SourceSha256,
+            PolicyMode = build.PolicyMode, PolicyProfileSha256 = build.PolicyProfileSha256,
+            SourceSha256AfterBuild = build.SourceSha256AfterBuild, SourceHashMatches = true,
+            SourceRelativePath = build.SourceRelativePath, OutputDat = output, OutputBytes = 4,
+            OutputSha256 = build.OutputSha256, ValidationPassed = true, Validation = build.Validation,
+        }));
+        var olderAlpha = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            library.RegisterBuiltDatAsync(queuedItem, build, olderAlphaReportPath, "must-not-register-either"));
+        Assert.Contains("older transparency recipe", olderAlpha.Message);
         var evaluator = library.CreateCompatibilityEvaluator();
         Assert.True(evaluator.ResolveCompatibleVariant(queuedItem.SourceDatSha256, queuedItem.RecipeId,
             [new(queuedItem.RelativePath, queuedItem.PolicyMode)]).IsCompatible);

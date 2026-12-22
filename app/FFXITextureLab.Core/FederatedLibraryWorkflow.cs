@@ -1774,13 +1774,46 @@ public sealed partial class FederatedLibrary
         string entryId,
         CancellationToken cancellationToken = default)
     {
+        var (key, provenance, output) = await StoreBuildAsync(item, reportPath, entryId, cancellationToken);
+        using var writeLease = AcquireSerializedWrite(cancellationToken);
+        using var transaction = BeginSerializedWrite(cancellationToken);
+        try
+        {
+            ExecuteInTransaction(transaction, """
+                INSERT OR REPLACE INTO built_dat_variants(
+                  variant_key,source_dat_sha256,provenance_json,object_sha256,validation_schema)
+                VALUES($key,$source,$provenance,$object,1);
+                INSERT OR REPLACE INTO preferred_built_variants(source_dat_sha256,variant_key)
+                VALUES($source,$key);
+                INSERT OR REPLACE INTO active_built_recipes(
+                  source_dat_sha256,recipe_id,policy_mode,variant_key)
+                VALUES($source,$recipe,$policy,$key);
+                DELETE FROM enhancement_queue
+                WHERE source_dat_sha256=$source AND recipe_id=$recipe;
+                """,
+                ("$key", key), ("$source", item.SourceDatSha256), ("$provenance", provenance),
+                 ("$object", output), ("$recipe", item.RecipeId),
+                ("$policy", EnhancementPolicies.RequireKnown(item.PolicyMode)));
+            transaction.Commit();
+        }
+        catch
+        {
+            transaction.Rollback();
+            throw;
+        }
+    }
+
+    /// <summary>Checks a finished build against its report and puts both in the object store. The caller records it.</summary>
+    private async Task<(string Key, string Provenance, string OutputSha256)> StoreBuildAsync(
+        EnhancementQueueItem item, string reportPath, string entryId, CancellationToken cancellationToken)
+    {
         // Bind extraction to the exact retained bytes, not the caller's independently supplied object.
         var reportObject = await PutObjectAsync(reportPath, cancellationToken);
         var reportBytes = await File.ReadAllBytesAsync(reportObject.Path, cancellationToken);
         if (!Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(reportBytes))
                 .Equals(reportObject.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The retained build report does not match its object hash.");
-        report = JsonSerializer.Deserialize<BuildReport>(reportBytes, WorkflowJson)
+        var report = JsonSerializer.Deserialize<BuildReport>(reportBytes, WorkflowJson)
             ?? throw new InvalidDataException("The retained build report is empty.");
         if (QueueBuildValidationFailure(item, report) is { } validationFailure)
         {
@@ -1801,38 +1834,13 @@ public sealed partial class FederatedLibrary
             reportSha256 = reportObject.Sha256,
             recipeId = item.RecipeId,
             restorationRecipe = report.RestorationRecipe,
+            alphaRecipe = report.AlphaRecipe,
             modelRecipeId = report.ModelRecipeId ?? EnhanceRecipes.DefaultIdentity,
             policyMode = EnhancementPolicies.RequireKnown(item.PolicyMode),
             policyProfileSha256 = item.ScanPolicy?.ProfileSetSha256,
             compatibilityEvidence = VariantCompatibilityEvidence.FromReport(report, reportObject.Sha256),
         }, WorkflowJson);
-        var key = Sha256Text(provenance);
-        using var writeLease = AcquireSerializedWrite(cancellationToken);
-        using var transaction = BeginSerializedWrite(cancellationToken);
-        try
-        {
-            ExecuteInTransaction(transaction, """
-                INSERT OR REPLACE INTO built_dat_variants(
-                  variant_key,source_dat_sha256,provenance_json,object_sha256,validation_schema)
-                VALUES($key,$source,$provenance,$object,1);
-                INSERT OR REPLACE INTO preferred_built_variants(source_dat_sha256,variant_key)
-                VALUES($source,$key);
-                INSERT OR REPLACE INTO active_built_recipes(
-                  source_dat_sha256,recipe_id,policy_mode,variant_key)
-                VALUES($source,$recipe,$policy,$key);
-                DELETE FROM enhancement_queue
-                WHERE source_dat_sha256=$source AND recipe_id=$recipe;
-                """,
-                ("$key", key), ("$source", item.SourceDatSha256), ("$provenance", provenance),
-                 ("$object", outputObject.Object.Sha256), ("$recipe", item.RecipeId),
-                ("$policy", EnhancementPolicies.RequireKnown(item.PolicyMode)));
-            transaction.Commit();
-        }
-        catch
-        {
-            transaction.Rollback();
-            throw;
-        }
+        return (Sha256Text(provenance), provenance, outputObject.Object.Sha256);
     }
 
     public void MarkEnhancementFailed(EnhancementQueueItem item, string error)
@@ -1903,7 +1911,8 @@ public sealed partial class FederatedLibrary
     /// <summary>
     /// Removes this installation's superseded pack generations after XIPivot has successfully attached
     /// to <paramref name="attachedGenerationRoot"/>. The attached generation and the most recent
-    /// previous generation are retained so a later attachment can still roll back safely.
+    /// previous generation are retained so a later attachment can still roll back safely, unless saved
+    /// textures of that previous one were deleted since: its links would keep their disk space in use.
     /// </summary>
     public void PruneSupersededLocationGenerations(string locationId, string attachedGenerationRoot)
     {
@@ -1940,7 +1949,7 @@ public sealed partial class FederatedLibrary
             var superseded = candidates
                 .Where(item => !item.Name.StartsWith('.'))
                 .OrderByDescending(item => item.CreationTimeUtc)
-                .Skip(1)
+                .Where((item, index) => index > 0 || HasDeletedTextures(item))
                 .ToArray();
             foreach (var directory in superseded)
             {
@@ -1951,6 +1960,27 @@ public sealed partial class FederatedLibrary
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // Reclaiming old generations is housekeeping. The verified attached generation stays live.
+        }
+    }
+
+    /// <summary>Whether saved textures of this pack generation were deleted: deleting one drops its membership rows,
+    /// so fewer are left than the generation was made with.</summary>
+    private bool HasDeletedTextures(DirectoryInfo generation)
+    {
+        try
+        {
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(generation.FullName, "manifest.json")));
+            var made = manifest.RootElement.GetProperty("sharedPathCount").GetInt32() +
+                       manifest.RootElement.GetProperty("deltaPathCount").GetInt32();
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM pack_membership WHERE generation_id=$id;";
+            command.Parameters.AddWithValue("$id", generation.Name);
+            return (long)command.ExecuteScalar()! < made;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
+                                          KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            return false;   // (kept, as before)
         }
     }
 
@@ -2770,6 +2800,10 @@ public sealed partial class FederatedLibrary
                 StringComparison.OrdinalIgnoreCase))
         {
             return "the build report uses an older restoration recipe";
+        }
+        if (report.AlphaRecipe != BuildReport.CurrentAlphaRecipe)
+        {
+            return "the build report uses an older transparency recipe";
         }
         if (!File.Exists(report.OutputDat))
         {

@@ -126,6 +126,12 @@ public sealed class CumulativeEnhancementRunner
             }
 
             var recipe = items[0].RecipeId;
+            await RepairSavedTransparencyAsync(recipe);
+            if (batch.Manifests.Count == 0)
+            {
+                return new CumulativeEnhancementBatchResult(attempted, completed, failed,
+                    _library.PendingEnhancementQueue(), StopAfterCurrentDatRequested(stopAfterCurrentDatControlPath));
+            }
             progress?.Report(new LibraryProgress("enhance", 0, batch.Manifests.Count,
                 $"Enhancing {batch.Manifests.Count:N0} new DATs with {recipe}."));
             var processPath = Path.Combine(batch.WorkspacePath, "logs", "process-many.json");
@@ -151,7 +157,7 @@ public sealed class CumulativeEnhancementRunner
             {
                 return new CumulativeEnhancementBatchResult(
                     attempted,
-                    0,
+                    completed,
                     failed,
                     _library.PendingEnhancementQueue(),
                     StopAfterCurrentDatRequested(stopAfterCurrentDatControlPath));
@@ -238,13 +244,60 @@ public sealed class CumulativeEnhancementRunner
             return Crashed(error, stopRun: false);
         }
 
+        // Saved output that lacks only the transparency fix (GitHub #13) gets just that. Whatever can't be repaired
+        // stays in the batch and is enhanced as usual, so a failure here costs time, never a texture.
+        async Task RepairSavedTransparencyAsync(string recipe)
+        {
+            var requests = batch.Manifests
+                .Select(manifest => (Manifest: manifest, Saved: _library.RepairableQueuedVariant(
+                    byPath[DatCatalog.NormalizeRelativePath(manifest.SourceRelativePath)], _compatibility)))
+                .Where(request => request.Saved is not null)
+                .Select(request => new AlphaRepairRequest(request.Manifest, request.Saved!)).ToArray();
+            if (requests.Length == 0) return;
+            progress?.Report(new LibraryProgress("repair", 0, requests.Length,
+                $"Updating the transparency of {requests.Length:N0} saved DATs."));
+            IReadOnlyList<BuildBatchWorkerResult> results;
+            try
+            {
+                results = await _worker.RepairAlphaManyAsync(requests,
+                    Path.Combine(batch.WorkspacePath, "logs", "repair-alpha-many.json"), recipe,
+                    ProgressAdapter("repair", requests.Length, progress), cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException && !IsDiskFull(error))
+            {
+                return;
+            }
+            foreach (var result in results.Where(result => result.Completed && File.Exists(result.ReportPath)))
+            {
+                var relative = DatCatalog.NormalizeRelativePath(result.Manifest.SourceRelativePath);
+                var item = byPath[relative];
+                try
+                {
+                    var report = JsonSerializer.Deserialize<BuildReport>(
+                        await File.ReadAllTextAsync(result.ReportPath!, cancellationToken),
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                        ?? throw new InvalidDataException("The repair report was empty.");
+                    await _library.RegisterBuiltDatAsync(
+                        item, report, result.ReportPath!, result.Manifest.Id, cancellationToken);
+                }
+                catch (Exception error) when (error is InvalidDataException or JsonException or FileNotFoundException)
+                {
+                    continue;
+                }
+                batch.Remove(result.Manifest);
+                byPath.Remove(relative);
+                completed++;
+                _compatibility.RefreshRegisteredSource(item.SourceDatSha256);
+            }
+        }
+
         CumulativeEnhancementBatchResult Crashed(Exception error, bool stopRun) => new(
             attempted, completed, failed, _library.PendingEnhancementQueue(),
             StopAfterCurrentDatRequested(stopAfterCurrentDatControlPath),
             CrashError: error.Message, StopRun: stopRun);
     }
 
-    private static bool IsDiskFull(Exception? error)
+    internal static bool IsDiskFull(Exception? error)
     {
         for (; error is not null; error = error.InnerException)
         {

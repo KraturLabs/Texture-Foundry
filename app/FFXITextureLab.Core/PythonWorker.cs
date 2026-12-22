@@ -75,6 +75,7 @@ public sealed record BuildBatchWorkerResult(
     string? Variant,
     string? StatusSummary,
     string? Error);
+public sealed record AlphaRepairRequest(JobManifest Manifest, RepairableSavedVariant Saved);
 public sealed record CatalogPreviewResult(string OutputDirectory, string ContactSheetPath);
 
 public interface ICumulativeEnhancementWorker
@@ -107,6 +108,24 @@ public interface ICumulativeEnhancementWorker
         IProgress<WorkerProgressEvent>? batchProgress = null,
         CancellationToken cancellationToken = default,
         bool directBuild = false);
+
+    /// <summary>Rewrites only the transparency of DATs saved before the transparency fix (GitHub #13), without the
+    /// AI. A DAT missing from the completed results is enhanced the ordinary way.</summary>
+    Task<IReadOnlyList<BuildBatchWorkerResult>> RepairAlphaManyAsync(
+        IReadOnlyList<AlphaRepairRequest> requests,
+        string resultPath,
+        string variant,
+        IProgress<WorkerProgressEvent>? batchProgress = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<BuildBatchWorkerResult>>([]);
+
+    /// <summary>Keeps the normal maps of builds about to be deleted, for the builds that replace them.</summary>
+    Task CarryOverNormalMapsAsync(
+        string storeRoot,
+        IReadOnlyList<SupersededBuild> builds,
+        string jobPath,
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCatalogProvider
@@ -638,6 +657,70 @@ public sealed class PythonWorker : ICumulativeEnhancementWorker, IInstallationCa
                 completed ? null : row?.Error ?? "The batch worker did not return a completed build for this DAT."));
         }
         return rows;
+    }
+
+    public async Task<IReadOnlyList<BuildBatchWorkerResult>> RepairAlphaManyAsync(
+        IReadOnlyList<AlphaRepairRequest> requests,
+        string resultPath,
+        string variant,
+        IProgress<WorkerProgressEvent>? batchProgress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (requests.Count == 0) return [];
+        resultPath = Path.GetFullPath(resultPath);
+        var repairsPath = Path.ChangeExtension(resultPath, ".jobs.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(repairsPath)!);
+        await File.WriteAllTextAsync(repairsPath, JsonSerializer.Serialize(requests.Select(request => new
+        {
+            job = Path.GetFullPath(Path.Combine(request.Manifest.WorkspacePath, "job.json")),
+            savedDat = request.Saved.ObjectPath,
+            savedDatSha256 = request.Saved.ObjectSha256,
+            savedReport = request.Saved.ReportPath,
+            savedReportSha256 = request.Saved.ReportSha256,
+        })), cancellationToken);
+        await RunWorkerAsync(
+            ["-m", "ffxi_texture_lab.app_worker", "repair-alpha-many", "--repairs", repairsPath,
+                "--result", resultPath, "--variant", variant],
+            null, cancellationToken, batchProgress);
+        var rows = IndexBatchRows(await ReadReportAsync<BatchWorkerReport>(resultPath, cancellationToken));
+        return requests.Select(request =>
+        {
+            var row = FindBatchRow(rows, request.Manifest);
+            return new BuildBatchWorkerResult(request.Manifest,
+                row?.Status == "completed" && !string.IsNullOrWhiteSpace(row.ReportPath),
+                row?.ReportPath, row?.PackRoot, row?.Variant, row?.StatusSummary, row?.Error);
+        }).ToArray();
+    }
+
+    public async Task CarryOverNormalMapsAsync(
+        string storeRoot,
+        IReadOnlyList<SupersededBuild> builds,
+        string jobPath,
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        // Without a store no map was ever made.
+        if (builds.Count == 0 || !Directory.Exists(storeRoot)) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(jobPath)!);
+        await File.WriteAllTextAsync(jobPath, JsonSerializer.Serialize(new
+        {
+            outputRoot = Path.GetFullPath(storeRoot),
+            builds = builds.Select(build => new
+            {
+                path = build.CurrentObjectPath,
+                sha256 = build.CurrentObjectSha256,
+                olderSha256 = build.ObjectSha256,
+            }),
+        }), cancellationToken);
+        try
+        {
+            await RunWorkerAsync(
+                ["-m", "ffxi_texture_lab.app_worker", "normal-maps-carry", "--job", jobPath], progress, cancellationToken);
+        }
+        finally
+        {
+            File.Delete(jobPath);
+        }
     }
 
     /// <summary>Makes the missing normal and height maps for <paramref name="job"/>'s sources, then refreshes the

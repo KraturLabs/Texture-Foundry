@@ -639,6 +639,143 @@ def _save_png(image: np.ndarray, target: Path, *, flush: bool = True) -> None:
         raise
 
 
+SHA256_NAME = re.compile(r"[0-9a-f]{64}")
+
+
+class OlderBuilds:
+    """The maps of an older build of the same file whose texture differs only in its transparency (GitHub #13: the
+    transparency fix gives every key it touches a new key, never a new colour, and the maps are made from colour).
+
+    An older build counts only while the Library still stores it beside this one (objects/<ab>/<sha>) and every
+    colour block of the texture is byte for byte the same, so a map is never reused on a guess."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self.by_file: dict[str, list[dict]] = {}
+        for row in store.dats.values():
+            if SHA256_NAME.fullmatch(str(row.get("id", ""))) and row.get("file"):
+                self.by_file.setdefault(os.path.normcase(str(row["file"])), []).append(row)
+        self.payloads: dict[str, dict[int, bytes]] = {}
+
+    def maps_for(self, source: dict, identity: str, relative: str, block: int, width: int, height: int,
+                 payload: bytes, *, current: bool) -> str | None:
+        """The older key whose maps fit this DXT3 texture, or None."""
+        path = Path(source["path"])
+        if path.name.lower() != identity or path.parent.name.lower() != identity[:2]:
+            return None   # (not in the Library's object store, so there are no older builds beside it)
+        size = ((width + 3) // 4) * ((height + 3) // 4) * 16
+        colour = np.frombuffer(payload[:size], np.uint8).reshape(-1, 16)[:, 8:]
+        for row in self.by_file.get(os.path.normcase(relative), ()):
+            if row["id"] == identity:
+                continue
+            for texture in row["textures"]:
+                if texture[0] != block:
+                    continue
+                key = texture[2]
+                # Lists written before 1.1.1 have no sizes; the map's own line does.
+                known = self.store.maps.get((key, "normal")) or {}
+                if list(texture[3:5] or (known.get("w"), known.get("h"))) != [width, height]:
+                    continue
+                if not all(self.store.has(key, map_type, current=current) and
+                           ("s" not in self.store.maps[(key, map_type)] or self.store.path(key, map_type).is_file())
+                           for map_type in MAP_TYPES):
+                    continue
+                older = self._payload(path.parent.parent / row["id"][:2] / row["id"], row["id"], block)
+                if older is not None and len(older) >= size and np.array_equal(
+                        np.frombuffer(older[:size], np.uint8).reshape(-1, 16)[:, 8:], colour):
+                    return key
+        return None
+
+    def _payload(self, path: Path, identity: str, block: int) -> bytes | None:
+        if identity not in self.payloads:
+            try:
+                self.payloads.clear()   # (one older DAT at a time: the next texture is nearly always in it too)
+                self.payloads[identity] = {index: payload for index, _, _, _, dxt3, payload
+                                           in surface_textures(path.read_bytes()) if dxt3}
+            except (OSError, ValueError):
+                self.payloads[identity] = {}
+        return self.payloads[identity].get(block)
+
+    def reuse(self, older: str, key: str, info: dict) -> None:
+        """Record the older key's maps for this key: the same files, linked where the disk allows, else copied."""
+        for map_type in MAP_TYPES:
+            row = self.store.maps[(older, map_type)]
+            if "s" in row:
+                self._link(self.store.path(older, map_type), self.store.path(key, map_type))
+            self.store.record_map({**row, **info, "from": older})
+        # The same maps make the same XIris files, which take far longer to encode than to link. Not with a player's
+        # maps on either texture: those are matched, and encoded, for each texture.
+        if any(map_key in (older, key) for map_key, _ in self.store.imports):
+            return
+        for suffix in ("vmat", "vhgt"):
+            made, target = (self.store.root / "xiris" / "maps" / name[:2] / f"{name}.{suffix}" for name in (older, key))
+            if made.is_file() and not target.exists():
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    self._link(made, target)
+                except OSError:   # (the pack makes its own)
+                    pass
+
+    @staticmethod
+    def _link(source: Path, target: Path) -> None:
+        """The same file under another name: files here are only ever replaced, never written into. A copy keeps the
+        time too, which the XIris pack compares."""
+        temporary = target.with_name(f".{target.stem}.{os.getpid()}.tmp{target.suffix}")
+        temporary.unlink(missing_ok=True)
+        try:
+            os.link(source, temporary)
+        except OSError:
+            shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+
+
+def carry_over_maps(pairs: list[dict], root: Path, *, texconv: Path | None = None,
+                    event: Callable[..., None] = lambda message, **details: None) -> dict[str, int]:
+    """Give rebuilt DATs the maps of the builds they replace, before those builds are deleted (GitHub #13).
+
+    pairs: {path, sha256, olderSha256}, all in the Library's object store. Afterwards OlderBuilds has nothing left to
+    read, so this is the last chance to keep the maps without the model. With `texconv` the XIris pack gets them too:
+    it finds a map by the texture's content, which the new transparency changed."""
+    counts = {"carried": 0, "dats": 0, "failed": 0}
+    if not any((root / name).is_file() for name in ("maps.jsonl", "normals.jsonl")):
+        return counts   # (no maps were ever made)
+    store = Store(root)
+    older_builds = OlderBuilds(store)
+    for position, pair in enumerate(pairs, start=1):
+        identity = str(pair["sha256"]).lower()
+        older_row = store.dats.get(str(pair["olderSha256"]).lower())
+        if older_row is None or store.dat_done(identity):
+            continue
+        try:
+            listed = []
+            for block, name, width, height, dxt3, payload in surface_textures(Path(pair["path"]).read_bytes()):
+                key = dxt_key(width, height, dxt3, payload)
+                if key is None:
+                    continue
+                listed.append([block, name, key, width, height])
+                if not dxt3 or all(store.has(key, map_type) for map_type in MAP_TYPES):
+                    continue
+                older = older_builds.maps_for({"path": pair["path"]}, identity, str(older_row["file"]), block, width,
+                                              height, payload, current=False)
+                if older is not None:
+                    older_builds.reuse(older, key, {"key": key, "name": name, "w": width, "h": height,
+                                                    "file": older_row["file"]})
+                    counts["carried"] += 1
+        except (OSError, ValueError) as error:   # (costs only this DAT's maps, which the next run makes)
+            counts["failed"] += 1
+            event(f"Normal maps: could not keep the maps of {older_row.get('file')}: {error}", phase="normal-maps")
+            continue
+        done = {map_type: recipe if all(store.has(key, map_type, current=True) for _, _, key, *_ in listed) else "older"
+                for map_type, recipe in MAP_TYPES.items() if all(store.has(key, map_type) for _, _, key, *_ in listed)}
+        store.record_dat({"id": identity, "file": older_row["file"], "textures": listed, "done": done})
+        counts["dats"] += 1
+        event(f"Keeping normal maps: {position:,} of {len(pairs):,}", phase="normal-maps", current=position,
+              total=len(pairs))
+    if texconv is not None and counts["carried"] and (root / "xiris" / "index.bin").is_file():
+        write_xiris_pack(root, texconv, event)
+    return counts
+
+
 def make_normal_maps(
     sources: list[dict],
     root: Path,
@@ -661,7 +798,8 @@ def make_normal_maps(
     sha256 (optional), view (optional)}), take in the players' maps from `sets` (folders, top first), then refresh
     the link folders under `views_root` and, with `texconv`, the XIris pack.
 
-    Maps already in the store are kept; with remake_older, maps made with an older recipe are made again. A DAT
+    Maps already in the store are kept; with remake_older, maps made with an older recipe are made again. A DXT3
+    texture whose older build is still in the Library with the same colour takes that build's maps (OlderBuilds). A DAT
     whose textures all have every map type is not read again. A texture that fails or doesn't fit the card gets
     no line, so a later run tries it again. Stopping (killing the process) loses at most the texture being made.
     Without `generate` no map is made by the model (and no model is loaded); a texture with a player's height gets
@@ -685,7 +823,8 @@ def make_normal_maps(
         event("Normal maps: preparing the maps you have for XIris…", phase="normal-maps")
         write_xiris_pack(root, texconv, event)
         store = Store(root)   # (the pack may have dropped damaged maps, which this run then makes again)
-    counts = {"made": 0, "none": 0, "too_large": 0, "failed": 0, "existing_dats": 0, "dats": len(sources)}
+    counts = {"made": 0, "reused": 0, "none": 0, "too_large": 0, "failed": 0, "existing_dats": 0,
+              "dats": len(sources)}
     started = time.perf_counter()
     seen: set[str] = set()
     if not colors and (root / "colors").is_dir():
@@ -722,6 +861,7 @@ def make_normal_maps(
                 event("Your custom maps aren't ready yet. Texture Foundry will try again at the end of this run: "
                       f"{error}", phase="normal-maps")
             store = Store(root)   # (the pack may have dropped damaged maps, which this run then makes again)
+    older_builds = OlderBuilds(store)
     for position, source in enumerate(sources, start=1):
         relative = str(source.get("relativePath") or Path(source["path"]).name)
         event(f"Normal maps: file {position:,} of {len(sources):,}, {counts['made']:,} maps made",
@@ -754,6 +894,16 @@ def make_normal_maps(
                     all(store.has(key, map_type, current=remake_older) for map_type in MAP_TYPES)):
                 continue
             info = {"key": key, "name": name, "w": width, "h": height, "file": relative}
+            if dxt3:
+                try:
+                    older = older_builds.maps_for(source, identity, relative, block, width, height, payload,
+                                                  current=remake_older)
+                    if older is not None:
+                        older_builds.reuse(older, key, info)
+                        counts["reused"] += 1
+                        continue
+                except PermissionError:   # (an older map open in another program: this one is made instead)
+                    pass
             if rgb is None:
                 rgb = np.asarray(decode_dxt(payload, width, height, dxt3).convert("RGB"))
             none = None
@@ -826,6 +976,8 @@ def make_normal_maps(
     counts["seconds"] = round(time.perf_counter() - started, 1)
     used = f"{counts.get('your_maps', 0):,} {'texture' if counts.get('your_maps') == 1 else 'textures'}"
     summary = f"Normal maps: {counts['made']:,} made"
+    if counts["reused"]:
+        summary += f", {counts['reused']:,} kept from an earlier build of the same texture"
     if counts["too_large"]:
         summary += f", {counts['too_large']:,} too large for this graphics card's memory"
     summary += f", {counts['failed']:,} failed"

@@ -149,6 +149,31 @@ public sealed class SavedVariantCompatibilityTests : IDisposable
     }
 
     [Fact]
+    public async Task OutputSavedBeforeTheTransparencyFixIsRedone()
+    {
+        // GitHub #13: textures built before the dither-aware alpha enlarged the original's checkerboard.
+        var source = Source("before-alpha-fix", "ROM/900/32.DAT");
+        var occurrence = new RequiredVariantOccurrence("ROM/900/32.DAT", "default");
+        await Save(source, "ROM/900/32.DAT", BuildVariants.Enhanced2X, alphaRecipe: null);
+        _library.ActiveRecipe = BuildVariants.Enhanced2X;
+        var before = _library.CreateCompatibilityEvaluator().ResolveCompatibleVariant(
+            source, BuildVariants.Enhanced2X, [occurrence]);
+        Assert.False(before.IsCompatible);
+        Assert.Equal("Saved variant predates the transparency fix", before.Status);
+        var repairable = _library.CreateCompatibilityEvaluator().ResolveRepairableVariant(
+            source, BuildVariants.Enhanced2X, [occurrence]);
+        Assert.NotNull(repairable);
+        Assert.True(File.Exists(repairable.ObjectPath) && File.Exists(repairable.ReportPath));
+        Assert.Equal(repairable.ReportSha256, FileHash.Sha256(repairable.ReportPath));
+        Assert.Equal(0, _library.EnhancementQueuePreview().ReusableSourceCount);
+
+        var current = await Save(source, "ROM/900/32.DAT", BuildVariants.Enhanced2X);
+        Assert.Equal(current, _library.CreateCompatibilityEvaluator().ResolveCompatibleVariant(
+            source, BuildVariants.Enhanced2X, [occurrence]).Variant!.VariantKey);
+        Assert.Equal(1, _library.EnhancementQueuePreview().ReusableSourceCount);
+    }
+
+    [Fact]
     public async Task CompatibilityIgnoresRecipesSavedInSettingsUnlessSuppliedExplicitly()
     {
         var source = Source("settings-independent", "ROM/900/31.DAT");
@@ -380,6 +405,22 @@ public sealed class SavedVariantCompatibilityTests : IDisposable
         Assert.Equal(0, evaluator.ObjectsHashed);
     }
 
+    [Theory]
+    [InlineData("missing", null, null)]
+    [InlineData("corrupt", null, null)]
+    [InlineData(null, "environment=custom:other;everything-else=builtin:hdcube3", null)]
+    [InlineData(null, null, BuildReport.CurrentAlphaRecipe)]
+    public async Task OnlyIntactOutputThatLacksNothingButTheTransparencyFixIsRepairable(
+        string? damage, string? modelRecipe, string? alphaRecipe)
+    {
+        var source = Source("not-repairable", "ROM/900/33.DAT");
+        await Save(source, "ROM/900/33.DAT", BuildVariants.Enhanced2X, damage: damage,
+            modelRecipeId: modelRecipe, alphaRecipe: alphaRecipe);
+        _library.ForgetObjectVerifications();
+        Assert.Null(_library.CreateCompatibilityEvaluator().ResolveRepairableVariant(
+            source, BuildVariants.Enhanced2X, [new("ROM/900/33.DAT", "default")]));
+    }
+
     private string Source(string node, string path, string policy = "default", bool exists = true)
     {
         var hash = Hash(node);
@@ -400,7 +441,8 @@ public sealed class SavedVariantCompatibilityTests : IDisposable
         Sql("INSERT INTO logical_location_path_membership VALUES($node,'game',$path,$policy);", ("$node", node), ("$path", path), ("$policy", policy));
     }
     private async Task<string> Save(string source, string path, string recipe, bool active = false,
-        string? damage = null, bool evidence = true, string? modelRecipeId = null)
+        string? damage = null, bool evidence = true, string? modelRecipeId = null,
+        string? alphaRecipe = BuildReport.CurrentAlphaRecipe)
     {
         var entry = (++_entry).ToString();
         var outputPath = Path.Combine(_root, "output-" + entry);
@@ -411,7 +453,7 @@ public sealed class SavedVariantCompatibilityTests : IDisposable
         {
             PolicyMode = "default",
             PolicyProfileSha256 = SavedVariantTestEvidence.PolicyIdentity,
-            RestorationRecipe = ProcessReport.RefinedFourXRecipe, ModelRecipeId = modelRecipeId,
+            RestorationRecipe = ProcessReport.RefinedFourXRecipe, AlphaRecipe = alphaRecipe, ModelRecipeId = modelRecipeId,
             Status = "completed", Variant = recipe, Scale = BuildVariants.RequestedScale(recipe),
             SourceSha256 = source, SourceSha256AfterBuild = source, SourceHashMatches = true,
             SourceRelativePath = path,
@@ -422,7 +464,7 @@ public sealed class SavedVariantCompatibilityTests : IDisposable
         var report = await _library.PutObjectAsync(reportPath);
         var provenance = JsonSerializer.Serialize(new { source = "cumulative-enhance", entryId = entry,
             sourceDatSha256 = source, outputSha256 = output.Sha256, reportSha256 = report.Sha256,
-            recipeId = recipe, restorationRecipe = ProcessReport.RefinedFourXRecipe, modelRecipeId, policyMode = "default",
+            recipeId = recipe, restorationRecipe = ProcessReport.RefinedFourXRecipe, alphaRecipe, modelRecipeId, policyMode = "default",
             policyProfileSha256 = SavedVariantTestEvidence.PolicyIdentity,
             compatibilityEvidence = evidence ? VariantCompatibilityEvidence.FromReport(
                 JsonSerializer.Deserialize<BuildReport>(File.ReadAllText(report.Path))!, report.Sha256) : null });

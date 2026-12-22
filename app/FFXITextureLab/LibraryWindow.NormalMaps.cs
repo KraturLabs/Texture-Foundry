@@ -191,7 +191,8 @@ public partial class LibraryWindow
 
     internal Task NormalMapRun => _normalMapRun;
 
-    internal bool EnhancementRunning => _enhancementCancellation is not null;
+    /// <summary>Enhance or Update textures: both write what normal maps read.</summary>
+    internal bool EnhancementRunning => _enhancementCancellation is not null || _textureUpdateCancellation is not null;
 
     /// <summary>Frees the GPU for Enhance. Maps already made are kept; the next run makes the rest, and goes on
     /// updating older maps if this one was. Returns whether a run was stopped.</summary>

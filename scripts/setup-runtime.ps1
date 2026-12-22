@@ -7,7 +7,7 @@ $releaseRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $releaseRoot
 if (-not (Test-Path -LiteralPath (Join-Path $releaseRoot 'texturelab.runtime.json'))) { throw 'Use this command in an extracted release.' }
 if (-not ('FFXITextureLab.Core.PackagedEnvironment' -as [type])) { Add-Type -LiteralPath (Join-Path $PSScriptRoot 'PackagedEnvironment.cs') }
-$application = 'ffxi-texture-lab==1.1.7'
+$application = 'ffxi-texture-lab==1.1.8'
 $base = Join-Path $releaseRoot 'runtime\python\tools\python.exe'
 $copyAgain = 'Extract the Texture Foundry zip again, copy everything in it into this folder (choose Replace), then run "Install FFXI Texture Foundry.cmd" again. Your Library and enhanced textures are safe.'
 foreach ($relative in @('requirements.txt', 'requirements-advanced.txt', 'requirements-cuda.txt', 'requirements-directml.txt', 'runtime\python\provenance.json', 'runtime\python\tools\python.exe')) {

@@ -78,6 +78,44 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
         Assert.Equal(1, worker.BuildInvocationCount);
     }
 
+    [Theory]
+    [InlineData("repaired", 0)]
+    [InlineData("declined", 1)]
+    [InlineData("crashed", 1)]
+    [InlineData("invalid", 1)]
+    public async Task SavedOutputFromBeforeTheTransparencyFixIsRepairedOrElseEnhancedAsUsual(string repair, int processed)
+    {
+        // GitHub #13: the first run saves output without the transparency recipe, as 1.1.7 did.
+        using var library = await CreateQueuedLibraryAsync("repair-" + repair, 1);
+        var item = Assert.Single(library.NextEnhancementBatch());
+        Assert.Equal(1, (await new CumulativeEnhancementRunner(library, new SuccessfulWorker()).RunNextBatchAsync()).Completed);
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={library.DatabasePath};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT provenance_json FROM built_dat_variants;";
+            var json = System.Text.Json.Nodes.JsonNode.Parse((string)command.ExecuteScalar()!)!.AsObject();
+            json["alphaRecipe"] = null;
+            var older = json.ToJsonString();
+            command.CommandText = "DELETE FROM active_built_recipes; DELETE FROM preferred_built_variants; UPDATE built_dat_variants SET provenance_json=$json,variant_key=$key;";
+            command.Parameters.AddWithValue("$json", older);
+            command.Parameters.AddWithValue("$key", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(older))).ToLowerInvariant());
+            command.ExecuteNonQuery();
+        }
+        library.SetLogicalSelection("region:test", true);
+        Assert.Equal(1, library.QueueSelectedEnhancements().QueuedSourceCount);
+
+        var worker = new SuccessfulWorker(repair: repair);
+        var result = await new CumulativeEnhancementRunner(library, worker).RunNextBatchAsync();
+
+        Assert.Equal((1, 0), (result.Completed, result.Failed));
+        Assert.Equal(1, worker.RepairRequestCount);
+        Assert.Equal((processed, processed), (worker.ProcessInvocationCount, worker.BuildInvocationCount));
+        Assert.True(library.CreateCompatibilityEvaluator().ResolveCompatibleVariant(item.SourceDatSha256, item.RecipeId,
+            [new(item.RelativePath, EnhancementPolicies.Default)]).IsCompatible);
+    }
+
     [Fact]
     public async Task ChangedSourceAtExecutionFailsOnlyThatSource()
     {
@@ -242,12 +280,27 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private sealed class SuccessfulWorker(string? invalidBuildPath = null, Exception? processError = null) : ICumulativeEnhancementWorker
+    private sealed class SuccessfulWorker(string? invalidBuildPath = null, Exception? processError = null,
+        string repair = "declined") : ICumulativeEnhancementWorker
     {
         public bool DirectProcessObserved { get; private set; }
         public bool DirectBuildObserved { get; private set; }
         public int ProcessInvocationCount { get; private set; }
         public int BuildInvocationCount { get; private set; }
+        public int RepairRequestCount { get; private set; }
+
+        public async Task<IReadOnlyList<BuildBatchWorkerResult>> RepairAlphaManyAsync(
+            IReadOnlyList<AlphaRepairRequest> requests, string resultPath, string variant,
+            IProgress<WorkerProgressEvent>? batchProgress = null, CancellationToken cancellationToken = default)
+        {
+            RepairRequestCount += requests.Count;
+            Assert.All(requests, request => Assert.True(File.Exists(request.Saved.ObjectPath)));
+            if (repair == "crashed") throw new InvalidOperationException("The worker stopped.");
+            if (repair == "declined") return [];
+            var builder = new SuccessfulWorker(repair == "invalid" ? requests[0].Manifest.SourceRelativePath : null);
+            return await builder.BuildManyAsync(requests.Select(request => request.Manifest).ToArray(),
+                resultPath, variant, directBuild: true);
+        }
 
         public Task<IReadOnlyList<AnalysisBatchWorkerResult>> AnalyzeManyAsync(
             IReadOnlyList<JobManifest> manifests,
@@ -362,6 +415,7 @@ public sealed class CumulativeEnhancementRunnerTests : IDisposable
                 {
                     Status = "completed",
                     RestorationRecipe = ProcessReport.RefinedFourXRecipe,
+                    AlphaRecipe = BuildReport.CurrentAlphaRecipe,
                     Variant = variant,
                     Scale = BuildVariants.RequestedScale(variant),
                     SourceSha256 = manifest.SourceSha256,

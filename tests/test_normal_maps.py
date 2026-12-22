@@ -12,6 +12,7 @@ from PIL import Image
 from ffxi_texture_lab.normal_maps import (
     NORMAL_RECIPE,
     Store,
+    carry_over_maps,
     dxt_key,
     make_normal_maps,
     maps_from,
@@ -108,6 +109,129 @@ def test_makes_normal_and_height_maps_for_surface_textures_once(tmp_path: Path) 
     # The same textures in another file are recognised by their pixels, not their file.
     copy = _dat(tmp_path / "36.DAT", Path(source["path"]).read_bytes())
     assert make_normal_maps([copy], root, depth=_luma_depth(calls), max_side=8)["made"] == 0 and calls == []
+
+
+def _stored(objects: Path, data: bytes, relative: str = "ROM/1/35.DAT") -> dict:
+    """A DAT in the Library's object store, objects/<ab>/<sha256>, as the app passes its active pack."""
+    import hashlib
+    sha = hashlib.sha256(data).hexdigest()
+    path = objects / sha[:2] / sha
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return {"path": str(path), "relativePath": relative, "sha256": sha}
+
+
+def _dxt3(alpha_byte: int, colour: bytes = TWO_COLOUR_8X8) -> bytes:
+    return b"".join(bytes([alpha_byte]) * 8 + colour[i:i + 8] for i in range(0, 32, 8))
+
+
+def test_maps_carry_over_to_a_rebuild_that_changed_only_transparency(tmp_path: Path) -> None:
+    """GitHub #13: the transparency fix gives each texture a new key but the same colour, so its maps stay."""
+    objects, root = tmp_path / "objects", tmp_path / "maps"
+    old = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x87), dxt3=True))
+    calls: list[int] = []
+    assert make_normal_maps([old], root, depth=_luma_depth(calls))["made"] == 1
+    old_key = dxt_key(8, 8, True, _dxt3(0x87))
+
+    new = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x88), dxt3=True))
+    calls.clear()
+    result = make_normal_maps([new], root, depth=_luma_depth(calls))
+    new_key = dxt_key(8, 8, True, _dxt3(0x88))
+    assert new_key != old_key and calls == []
+    assert result["made"] == 0 and result["reused"] == 1
+    store = Store(root)
+    for map_type in ("normal", "height"):
+        assert store.path(new_key, map_type).read_bytes() == store.path(old_key, map_type).read_bytes()
+        assert store.maps[(new_key, map_type)]["from"] == old_key and "s" in store.maps[(new_key, map_type)]
+    assert status(root, [new])["maps"] == {"normal": 2, "height": 2}
+    assert store.dat_done(new["sha256"])
+    # A map replaced later (maps are only ever replaced) leaves the other key's map as it was.
+    kept = store.path(new_key, "normal").read_bytes()
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(tmp_path / "other.png")
+    os.replace(tmp_path / "other.png", store.path(old_key, "normal"))
+    assert store.path(new_key, "normal").read_bytes() == kept
+
+    # Another colour, a file outside the object store, or an older build no longer stored: made by the model.
+    recoloured = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x99, WIDE_16X8[:32]), dxt3=True))
+    loose = _dat(tmp_path / "35.DAT", _a1_block("model   quf_f3", 8, 8, _dxt3(0x77), dxt3=True))
+    loose["relativePath"] = "ROM/1/35.DAT"
+    gone = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x66), dxt3=True))
+    for source in (recoloured, loose, gone):
+        if source is gone:
+            for path in objects.rglob("*"):
+                if path.is_file() and path.name != gone["sha256"] and path.name != recoloured["sha256"]:
+                    path.unlink()
+        calls.clear()
+        result = make_normal_maps([source], root, depth=_luma_depth(calls))
+        assert result["made"] == 1 and result["reused"] == 0 and calls, source["path"]
+
+
+def test_maps_are_kept_when_the_older_build_is_about_to_be_deleted(tmp_path: Path, monkeypatch) -> None:
+    """GitHub #13: Update textures deletes the older builds, which OlderBuilds would have needed later."""
+    from ffxi_texture_lab import normal_maps
+
+    objects, root = tmp_path / "objects", tmp_path / "maps"
+    old = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x87), dxt3=True))
+    new = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x88), dxt3=True))
+    pair = {"path": new["path"], "sha256": new["sha256"], "olderSha256": old["sha256"]}
+    assert carry_over_maps([pair], root) == {"carried": 0, "dats": 0, "failed": 0} and not root.exists()
+
+    calls: list[int] = []
+    make_normal_maps([old], root, depth=_luma_depth(calls))
+    unknown = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x55, WIDE_16X8[:32]), dxt3=True))
+    recoloured = {"path": unknown["path"], "sha256": unknown["sha256"], "olderSha256": old["sha256"]}
+    missing = {"path": str(objects / "gone"), "sha256": "0" * 64, "olderSha256": old["sha256"]}
+    packed: list[Path] = []
+    monkeypatch.setattr(normal_maps, "write_xiris_pack", lambda folder, *rest: packed.append(folder))
+    assert carry_over_maps([missing, pair, recoloured], root, texconv=tmp_path / "texconv.exe") == {
+        "carried": 1, "dats": 2, "failed": 1}
+    assert packed == []   # (no XIris pack is kept here)
+    Path(old["path"]).unlink()
+
+    # The older build is gone: its maps stay without the model, and a texture with another colour is still made.
+    calls.clear()
+    assert Store(root).dat_done(new["sha256"]) and not Store(root).dat_done(unknown["sha256"])
+    assert make_normal_maps([new], root, depth=_luma_depth(calls))["made"] == 0 and calls == []
+    assert make_normal_maps([unknown], root, depth=_luma_depth(calls))["made"] == 1 and calls
+
+
+def test_maps_from_before_sizes_were_listed_are_kept_too(tmp_path: Path) -> None:
+    objects, root = tmp_path / "objects", tmp_path / "maps"
+    old = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x87), dxt3=True))
+    new = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x88), dxt3=True))
+    make_normal_maps([old], root, depth=_luma_depth([]))
+    lines = [json.loads(line) for line in (root / "dats.jsonl").read_text(encoding="utf-8").splitlines()]
+    for line in lines:
+        line["textures"] = [texture[:3] for texture in line["textures"]]
+    (root / "dats.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    pair = {"path": new["path"], "sha256": new["sha256"], "olderSha256": old["sha256"]}
+    assert carry_over_maps([pair], root)["carried"] == 1 and Store(root).dat_done(new["sha256"])
+
+
+def test_carried_maps_reach_the_xiris_pack(tmp_path: Path, monkeypatch) -> None:
+    from ffxi_texture_lab import normal_maps
+
+    objects, root = tmp_path / "objects", tmp_path / "maps"
+    old = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x87), dxt3=True))
+    new = _stored(objects, _a1_block("model   quf_f3", 8, 8, _dxt3(0x88), dxt3=True))
+    make_normal_maps([old], root, depth=_luma_depth([]))
+    old_key, new_key = dxt_key(8, 8, True, _dxt3(0x87)), dxt_key(8, 8, True, _dxt3(0x88))
+    made = {key: [root / "xiris" / "maps" / key[:2] / f"{key}.{kind}" for kind in ("vmat", "vhgt")]
+            for key in (old_key, new_key)}
+    made[old_key][0].parent.mkdir(parents=True)
+    for path in made[old_key]:
+        path.write_bytes(b"encoded " + path.suffix.encode())
+    (root / "xiris" / "index.bin").write_bytes(b"VMIX")
+    packed: list[Path] = []
+    monkeypatch.setattr(normal_maps, "write_xiris_pack", lambda folder, *rest: packed.append(folder))
+    pair = {"path": new["path"], "sha256": new["sha256"], "olderSha256": old["sha256"]}
+    assert carry_over_maps([pair], root, texconv=tmp_path / "texconv.exe")["carried"] == 1
+    assert packed == [root]
+    # The encoded files come along as they are: same maps, same bytes, and not older than the maps they were made from.
+    assert [path.read_bytes() for path in made[new_key]] == [path.read_bytes() for path in made[old_key]]
+    assert made[new_key][0].stat().st_mtime_ns >= Store(root).path(new_key, "normal").stat().st_mtime_ns
+    # Again: nothing is left to keep, so nothing is packed.
+    assert carry_over_maps([pair], root, texconv=tmp_path / "texconv.exe")["carried"] == 0 and packed == [root]
 
 
 def test_a_failed_texture_is_tried_again_next_run(tmp_path: Path) -> None:

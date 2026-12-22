@@ -36,6 +36,13 @@ public sealed class BuildReport
     [JsonPropertyName("restoration_recipe")]
     public string RestorationRecipe { get; init; } = string.Empty;
 
+    /// <summary>How DXT3 alpha was enlarged (GitHub #13). Absent in reports written before the transparency fix,
+    /// whose textures enlarged the original's checkerboard dither; those are redone.</summary>
+    public const string CurrentAlphaRecipe = "dxt3-dither-aware-v1";
+
+    [JsonPropertyName("alpha_recipe")]
+    public string? AlphaRecipe { get; init; }
+
     /// <summary>The Environment / Everything Else model recipes the Process step ran. Absent in
     /// reports written before recipes existed, which means the Default configuration.</summary>
     [JsonPropertyName("model_recipe_id")]

@@ -40,6 +40,10 @@ public sealed class EnhancementCompatibilitySession
         return result;
     }
 
+    internal RepairableSavedVariant? ResolveRepairable(string source,
+        IReadOnlyCollection<RequiredVariantOccurrence> occurrences) =>
+        _evidence.ResolveRepairableVariant(source, Recipe, occurrences);
+
     internal void RefreshRegisteredSource(string source)
     {
         _evidence.RefreshSource(source);
@@ -318,6 +322,15 @@ public sealed partial class FederatedLibrary
         while (reader.Read()) pending.Add((reader.GetString(0), reader.GetString(1)));
         return pending.Count > 0 && remaining.SetEquals(pending);
     }
+    /// <summary>Saved output of a queued DAT that needs only its transparency rewritten, or null.</summary>
+    internal RepairableSavedVariant? RepairableQueuedVariant(EnhancementQueueItem item, EnhancementCompatibilitySession session)
+    {
+        RequireSession(session);
+        var occurrences = CompatibilityOccurrences(sourceHash: item.SourceDatSha256)
+            .Select(o => new RequiredVariantOccurrence(o.RelativePath, item.PolicyMode)).Distinct().ToArray();
+        return occurrences.Length == 0 ? null : session.ResolveRepairable(item.SourceDatSha256, occurrences);
+    }
+
     // Called only during the explicit enhancement action. Revalidate and choose a saved
     // output that became reusable after planning, then retire its queued work.
     internal bool TryReuseQueuedVariant(EnhancementQueueItem item, EnhancementCompatibilitySession session)

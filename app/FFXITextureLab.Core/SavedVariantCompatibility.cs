@@ -7,6 +7,8 @@ namespace FFXITextureLab.Core;
 public sealed record RequiredVariantOccurrence(string RelativePath, string PolicyMode);
 public sealed record CompatibleSavedVariant(string VariantKey, string SourceDatSha256,
     string RecipeId, string PolicyMode, string ObjectSha256);
+/// <summary>Saved output that lacks only the transparency fix (GitHub #13), with the files a repair reads.</summary>
+public sealed record RepairableSavedVariant(string ObjectSha256, string ObjectPath, string ReportSha256, string ReportPath);
 public sealed record VariantCompatibility(CompatibleSavedVariant? Variant, string Status)
 {
     public bool IsCompatible => Variant is not null;
@@ -109,8 +111,22 @@ public sealed class SavedVariantCompatibility
     }
 
     public VariantCompatibility ResolveCompatibleVariant(string source, string recipe,
-        IReadOnlyCollection<RequiredVariantOccurrence> occurrences)
+        IReadOnlyCollection<RequiredVariantOccurrence> occurrences) =>
+        Resolve(source, recipe, occurrences, BuildReport.CurrentAlphaRecipe, out _);
+
+    /// <summary>Output saved before the transparency fix that passes every other check, or null. Its colours are
+    /// what Enhance would make again, so only its transparency needs rewriting.</summary>
+    public RepairableSavedVariant? ResolveRepairableVariant(string source, string recipe,
+        IReadOnlyCollection<RequiredVariantOccurrence> occurrences) =>
+        Resolve(source, recipe, occurrences, alphaRecipe: null, out var reportSha).Variant is { } variant && reportSha is not null
+            ? new(variant.ObjectSha256, Path.Combine(_objectRoot, variant.ObjectSha256[..2], variant.ObjectSha256),
+                reportSha, Path.Combine(_objectRoot, reportSha[..2], reportSha))
+            : null;
+
+    private VariantCompatibility Resolve(string source, string recipe,
+        IReadOnlyCollection<RequiredVariantOccurrence> occurrences, string? alphaRecipe, out string? variantReportSha)
     {
+        variantReportSha = null;
         if (!BuildVariants.IsKnown(recipe) || occurrences.Count == 0 ||
             occurrences.Any(o => !EnhancementPolicies.IsKnown(o.PolicyMode)))
             return new(null, "Unknown source requirements");
@@ -130,6 +146,11 @@ public sealed class SavedVariantCompatibility
                 if (Text(provenance, "restorationRecipe") != ProcessReport.RefinedFourXRecipe)
                 {
                     failure = "Saved variant predates the routed restoration recipe";
+                    continue;
+                }
+                if (Text(provenance, "alphaRecipe") != alphaRecipe)
+                {
+                    failure = "Saved variant predates the transparency fix";
                     continue;
                 }
                 if ((Text(provenance, "modelRecipeId") ?? EnhanceRecipes.DefaultIdentity) != ModelRecipes.Identity)
@@ -168,6 +189,7 @@ public sealed class SavedVariantCompatibility
                 if (ReadObject(reportSha) is null) continue;
                 var output = ReadObject(candidate.Object);
                 if (output is null || output.Bytes != report.OutputBytes) continue;
+                variantReportSha = reportSha;
                 return new(new(candidate.Key, source, recipe, policy!, candidate.Object), "Compatible");
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or IOException or UnauthorizedAccessException)

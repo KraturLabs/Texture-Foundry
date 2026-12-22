@@ -133,4 +133,24 @@ public sealed class LibraryWindowReviewFixTests
         Assert.Contains("before changing its Texture Foundry pack", core);
         Assert.Contains("before changing XIPivot", core);
     }
+
+    [Fact]
+    public void UpdatingSavedTexturesNeedsTheGameClosedAndClearsOlderCopiesBeforePacksArePrepared()
+    {
+        var notice = Source("LibraryWindow.Transparency.cs");
+        var click = Method(notice, "private async void UpdateTexturesButton_Click(");
+        Assert.True(click.IndexOf("GameUsingTextures()", StringComparison.Ordinal) <
+                    click.IndexOf("UpdateTexturesAsync(", StringComparison.Ordinal));
+        // Packs are prepared after the older copies are gone; otherwise the old pack folder keeps their disk space.
+        foreach (var text in new[]
+                 {
+                     Method(notice, "private async Task<(string Title, string Detail)> UpdateTexturesAsync("),
+                     Window("private async Task RunEnhancementAsync("),
+                 })
+        {
+            var removed = text.IndexOf("RemoveOlderTexturesAsync(", StringComparison.Ordinal);
+            Assert.True(removed >= 0);
+            Assert.True(removed < text.IndexOf("SynchronizeEnabledLocationsAsync()", removed, StringComparison.Ordinal));
+        }
+    }
 }

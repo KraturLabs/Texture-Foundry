@@ -202,6 +202,7 @@ public partial class LibraryWindow : Window
 
             // A game that could not be checked has its reason on its card in Libraries.
             ApplyCurrentStartupState(catalogReady && summariesReady, remainOnLibraries: _locationCheckProblems.Count > 0);
+            _ = RefreshTextureUpdateNoticeAsync();
         };
     }
 
@@ -2565,9 +2566,12 @@ public partial class LibraryWindow : Window
             {
                 EnhanceActionNoteText.Text = "Finished work is being prepared for enabled libraries.";
             }
+            // Enhance also updates the transparency of saved files (GitHub #13); their older copies go the same way.
+            await RemoveOlderTexturesAsync();
             await SynchronizeEnabledLocationsAsync();
             if (_enhancementRunTotal == 0) await RefreshSelectionSummariesAsync();
             else RefreshEnhance();
+            _ = RefreshTextureUpdateNoticeAsync();
         }
         if (_isClosing)
         {
@@ -2784,7 +2788,8 @@ public partial class LibraryWindow : Window
     private void RefreshKeepAwake()
     {
         const uint continuous = 0x80000000, systemRequired = 0x00000001;
-        _ = SetThreadExecutionState(_enhancementCancellation is not null || _normalMapCancellation is not null
+        _ = SetThreadExecutionState(_enhancementCancellation is not null || _normalMapCancellation is not null ||
+                                    _textureUpdateCancellation is not null
             ? continuous | systemRequired
             : continuous);
     }
@@ -4155,6 +4160,7 @@ public partial class LibraryWindow : Window
         _enhancementStage = progress.Phase switch
         {
             "scan" => "Checking selected files before enhancement",
+            "repair" => "Updating transparency in saved files",
             "enhance" => "Preparing the current file for enhancement",
             "build" => "Finalizing enhanced files",
             _ => "Working on the selected content",
@@ -4165,6 +4171,8 @@ public partial class LibraryWindow : Window
                 $"Checking file {Math.Clamp(batchCompleted + 1, 1, batchTotal):N0} of {batchTotal:N0}",
             "scan" when progress.DetailPhase is "dat-complete" or "dat-failed" =>
                 $"Checking files · {batchCompleted:N0} of {batchTotal:N0} checked",
+            "repair" =>
+                $"Updating transparency in saved files · {batchCompleted:N0} of {batchTotal:N0} complete",
             "enhance" when progress.DetailPhase == "dat-start" =>
                 $"Enhancing file {Math.Clamp(batchCompleted + 1, 1, batchTotal):N0} of {batchTotal:N0}",
             "enhance" when progress.DetailPhase is "dat-complete" or "dat-failed" =>
@@ -4195,6 +4203,7 @@ public partial class LibraryWindow : Window
         var activity = _enhancementCurrentProgressPhase switch
         {
             "scan" => "checking files",
+            "repair" => "updating transparency",
             "enhance" => "on this file",
             "build" => "finalizing files",
             _ => "on this step",

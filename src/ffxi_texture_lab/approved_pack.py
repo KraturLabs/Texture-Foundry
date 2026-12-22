@@ -10,11 +10,19 @@ from pathlib import Path
 from collections.abc import Iterable
 from typing import Callable
 
+import numpy as np
 from PIL import Image, ImageStat
 
 from .dat_writer import DatFile, DatFormatError
+from .dxt3_alpha import ALPHA_RECIPE, STEP, enlarge_dxt3_alpha, with_enlarged_alpha
 from .eligibility import cleaner_eligibility
-from .extract_dat import TextureBlockInfo, parse_texture, scan_texture_blocks
+from .extract_dat import (
+    BLOCK_HEADER_SIZE,
+    BLOCK_PADDING,
+    TextureBlockInfo,
+    parse_texture,
+    scan_texture_blocks,
+)
 from .indexed_quantization import quantize_rgba_to_source_palette
 from .m2_pack import _resize_rgba_preserving_hidden_rgb, _validate_rebuilt
 from .texture_encode import (
@@ -157,6 +165,105 @@ def _variant_definition_for_scale(variant_name: str, scale: int) -> dict[str, ob
         base = variant_name.removesuffix("-3x").removesuffix("-4x")
     candidate = base if scale <= 2 else f"{base}-{scale}x"
     return VARIANTS[candidate]
+
+
+def _original_alpha(source_bytes: bytes, texture: TextureBlockInfo) -> Image.Image | None:
+    """The original texture's alpha, or None when it is one value throughout (nothing to enlarge)."""
+    start = texture.block_offset + BLOCK_HEADER_SIZE + BLOCK_PADDING
+    parsed = parse_texture(source_bytes, start, texture.block_offset + texture.block_size)
+    if parsed is None:
+        raise RuntimeError(f"Cannot decode the original alpha of block {texture.block_index}")
+    alpha = parsed[4].convert("RGBA").getchannel("A")
+    low, high = alpha.getextrema()
+    return None if low == high else alpha
+
+
+def _with_original_dxt3_alpha(prepared: Path, original_alpha: Image.Image, destination: Path) -> Path:
+    """Write the prepared image with its alpha enlarged from the original (GitHub #13)."""
+    with Image.open(prepared) as image:
+        fixed = with_enlarged_alpha(image, original_alpha)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fixed.save(destination, compress_level=1)
+    return destination
+
+
+def _dxt3_alpha_bytes(alpha: np.ndarray) -> np.ndarray:
+    """The 8 alpha bytes of every 4x4 DXT3 block, in block order, for alpha already on DXT3 levels."""
+    height, width = alpha.shape
+    levels = (alpha // STEP).reshape(height // 4, 4, width // 4, 4).swapaxes(1, 2).reshape(-1, 16)
+    return (levels[:, 0::2] | (levels[:, 1::2] << 4)).astype(np.uint8)
+
+
+def repair_saved_alpha(source_bytes: bytes, saved_bytes: bytes) -> tuple[bytes, dict[str, object]]:
+    """Give a DAT saved before the transparency fix (GitHub #13) the alpha Build writes now, without its images.
+
+    DXT3 keeps alpha and colour in separate halves of each block, and the new alpha comes from the original
+    texture alone, so only the alpha halves are rewritten. The result is what a full rebuild would write.
+    Anything unexpected raises, and the caller enhances the DAT the ordinary way."""
+    original = DatFile.from_bytes(source_bytes)
+    saved = DatFile.from_bytes(saved_bytes)
+    if not original.is_block_container or not saved.is_block_container:
+        raise DatFormatError("The original or saved DAT is not a clean block container")
+    if len(original.blocks) != len(saved.blocks):
+        raise DatFormatError("The saved DAT has a different number of blocks from the original")
+    before = {texture.block_index: texture for texture in scan_texture_blocks(source_bytes)}
+    after = {texture.block_index: texture for texture in scan_texture_blocks(saved_bytes)}
+    replaced = {
+        old.index
+        for old, new in zip(original.blocks, saved.blocks, strict=True)
+        if old.raw_bytes != new.raw_bytes
+    }
+    if not replaced or not replaced <= set(before) or set(before) != set(after):
+        raise DatFormatError("The saved DAT differs from the original outside its textures")
+
+    replacements: dict[int, bytes] = {}
+    expected: dict[int, np.ndarray] = {}
+    for index in sorted(replaced):
+        old, new = before[index], after[index]
+        if (old.flag, old.texture_format, old.texture_name) != (new.flag, new.texture_format, new.texture_name):
+            raise DatFormatError(f"Saved texture {index} no longer matches the original")
+        if old.flag != 0xA1 or old.texture_format != "DXT3":
+            continue
+        original_alpha = _original_alpha(source_bytes, old)
+        if original_alpha is None:
+            continue
+        size = new.width * new.height
+        if new.width % 4 or new.height % 4 or new.payload_size != size:
+            raise DatFormatError(f"Saved texture {index} is not a single whole DXT3 image")
+        alpha = enlarge_dxt3_alpha(original_alpha, (new.width, new.height))
+        raw = bytearray(saved.blocks[index].raw_bytes)
+        start = new.payload_offset - new.block_offset
+        payload = np.frombuffer(raw, np.uint8, size, start).reshape(-1, 16).copy()
+        encoded = _dxt3_alpha_bytes(alpha)
+        if np.array_equal(payload[:, :8], encoded):
+            continue
+        payload[:, :8] = encoded
+        raw[start : start + size] = payload.tobytes()
+        replacements[index] = bytes(raw)
+        expected[index] = alpha
+
+    repaired_bytes = saved.rebuild(replacements) if replacements else saved_bytes
+    repaired = DatFile.from_bytes(repaired_bytes)
+    validation = _validate_rebuilt(original, repaired_bytes, replaced, rebuilt=repaired)
+    for index, alpha in expected.items():
+        block = repaired.blocks[index]
+        parsed = parse_texture(
+            repaired_bytes, block.offset + BLOCK_HEADER_SIZE + BLOCK_PADDING, block.offset + block.size
+        )
+        if parsed is None or parsed[4].convert("RGBA").getchannel("A").tobytes() != alpha.tobytes():
+            raise RuntimeError(f"Repaired alpha of texture {index} does not decode to what was written")
+    for index in replaced:
+        texture = after[index]
+        if texture.texture_format in {"DXT1", "DXT3"} and struct.unpack_from(
+            "<H", repaired.blocks[index].raw_bytes, 45
+        )[0] != 1:
+            raise RuntimeError(f"Saved texture {index} has more than one mip level")
+    return repaired_bytes, {
+        "replaced_texture_count": len(replaced),
+        "repaired_texture_count": len(replacements),
+        "decoded_texture_count": int(validation["extractor_texture_count"]),
+        "sha256": str(validation["sha256"]),
+    }
 
 
 def _approved_source(
@@ -341,6 +448,7 @@ def _validate_decoded_content(
             "source alpha resized deterministically, then quantized to the encoded "
             "DXT1/DXT3 or source-palette alpha precision"
         ),
+        "recipe": ALPHA_RECIPE,
         "textures_checked": len(replacement_rows),
         "pixels_checked": checked_pixels,
         "exact_match": True,
@@ -429,6 +537,7 @@ def build_approved_packs(
     relative_dat = source_dat.resolve().relative_to(game_root.resolve())
     output_root.mkdir(parents=True, exist_ok=True)
     packs: dict[str, object] = {}
+    original_alphas: dict[int, Image.Image | None] = {}
     setup_finished = time.perf_counter()
     for variant_name in selected_variants:
         variant_started = time.perf_counter()
@@ -506,6 +615,16 @@ def build_approved_packs(
                     )
                     source.parent.mkdir(parents=True, exist_ok=True)
                     resized.save(source)
+            if texture.flag == 0xA1 and texture.texture_format == "DXT3":
+                if block_index not in original_alphas:
+                    original_alphas[block_index] = _original_alpha(source_bytes, texture)
+                original_alpha = original_alphas[block_index]
+                if original_alpha is not None:
+                    source = _with_original_dxt3_alpha(
+                        source,
+                        original_alpha,
+                        output_root / "prepared-alpha" / variant_name / output_label / f"{block_index:04d}.png",
+                    )
             prepared_sources[block_index] = (actual_scale, output_label, fallback_reason, source)
 
         batch_encoded: dict[Path, tuple[Path, DdsImage]] = {}
@@ -674,6 +793,7 @@ def build_approved_packs(
             "post_write_verification": "sha256" if post_write_verify else "in-memory-sha256",
             "verification_dir": None,
             "encoder": dict(ENCODER_PROFILE),
+            "alpha_recipe": ALPHA_RECIPE,
             "textures": texture_rows,
             "validation": validation,
             "timings_seconds": {

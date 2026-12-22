@@ -537,20 +537,22 @@ public sealed partial class FederatedLibrary
         var everythingElse = pack.EverythingElseSetKey is null ? null : TextureSetKey.Require(pack.EverythingElseSetKey);
         if (environment is null && everythingElse is null) return [];
 
-        // (source sha) -> best candidate per side, preferring an explicit Other build, then the lowest key.
-        var environmentVariants = new Dictionary<string, (string Object, bool Other, string Key)>(StringComparer.OrdinalIgnoreCase);
-        var everythingElseVariants = new Dictionary<string, (string Object, bool Other, string Key)>(StringComparer.OrdinalIgnoreCase);
+        // (source sha) -> best candidate per side, preferring an explicit Other build, then the current
+        // transparency recipe (a repaired DAT keeps its older build beside it, GitHub #13), then the lowest key.
+        var environmentVariants = new Dictionary<string, (string Object, bool Other, bool Current, string Key)>(StringComparer.OrdinalIgnoreCase);
+        var everythingElseVariants = new Dictionary<string, (string Object, bool Other, bool Current, string Key)>(StringComparer.OrdinalIgnoreCase);
         using (var command = _connection.CreateCommand())
         {
             var sides = new List<string>();
             if (environment is not null) sides.Add("(recipe_id=$envRecipe AND model_recipe_id=$envModel)");
             if (everythingElse is not null) sides.Add("(recipe_id=$eeRecipe AND model_recipe_id=$eeModel)");
             command.CommandText = """
-                SELECT source_dat_sha256,object_sha256,variant_key,recipe_id,model_recipe_id,policy_mode FROM (
+                SELECT source_dat_sha256,object_sha256,variant_key,recipe_id,model_recipe_id,policy_mode,alpha_recipe FROM (
                   SELECT v.source_dat_sha256,v.object_sha256,v.variant_key,
                     json_extract(v.provenance_json,'$.recipeId') AS recipe_id,
                     COALESCE(json_extract(v.provenance_json,'$.modelRecipeId'),$defaultRecipes) AS model_recipe_id,
-                    COALESCE(json_extract(v.provenance_json,'$.policyMode'),'default') AS policy_mode
+                    COALESCE(json_extract(v.provenance_json,'$.policyMode'),'default') AS policy_mode,
+                    json_extract(v.provenance_json,'$.alphaRecipe') AS alpha_recipe
                   FROM built_dat_variants v
                   WHERE v.source_dat_sha256 IN (
                     SELECT sha256 FROM installation_inventory
@@ -573,7 +575,8 @@ public sealed partial class FederatedLibrary
             while (reader.Read())
             {
                 var source = reader.GetString(0);
-                var candidate = (Object: reader.GetString(1), Other: reader.GetString(5) == EnhancementPolicies.Other, Key: reader.GetString(2));
+                var candidate = (Object: reader.GetString(1), Other: reader.GetString(5) == EnhancementPolicies.Other,
+                    Current: !reader.IsDBNull(6) && reader.GetString(6) == BuildReport.CurrentAlphaRecipe, Key: reader.GetString(2));
                 var recipe = reader.GetString(3);
                 var model = reader.GetString(4);
                 // One Enhance run gives both sides the same recipe pair, so a variant can belong to each.
@@ -581,8 +584,9 @@ public sealed partial class FederatedLibrary
                 {
                     if (side is null || recipe != side.RecipeId || model != side.ModelRecipeId) continue;
                     if (!target.TryGetValue(source, out var current) ||
-                        (candidate.Other && !current.Other) ||
-                        (candidate.Other == current.Other && string.CompareOrdinal(candidate.Key, current.Key) < 0))
+                        (candidate.Other != current.Other ? candidate.Other
+                            : candidate.Current != current.Current ? candidate.Current
+                            : string.CompareOrdinal(candidate.Key, current.Key) < 0))
                         target[source] = candidate;
                 }
             }
@@ -648,15 +652,23 @@ public sealed partial class FederatedLibrary
         var all = ReadClassifiedVariants();
         var selectedKeys = keys.ToHashSet();
         var variants = all.Where(variant => selectedKeys.Contains(variant.Set)).ToList();
-        if (variants.Count == 0) return (variants, []);
-        var removedKeys = variants.Select(variant => variant.VariantKey).ToHashSet(StringComparer.Ordinal);
+        return (variants, UnreferencedObjects(variants.Select(variant =>
+            (variant.VariantKey, variant.Object, variant.ReportSha256, variant.OutputBytes)).ToArray()));
+    }
+
+    /// <summary>The outputs and reports of these variants that nothing else would reference once they are gone.</summary>
+    private List<(string Sha256, long Bytes)> UnreferencedObjects(
+        IReadOnlyCollection<(string Key, string Object, string? Report, long? Bytes)> variants)
+    {
+        if (variants.Count == 0) return [];
+        var removedKeys = variants.Select(variant => variant.Key).ToHashSet(StringComparer.Ordinal);
         var candidates = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        var reportSizes = ReadVerifiedSizes(variants.Where(v => v.ReportSha256 is not null).Select(v => v.ReportSha256!));
+        var reportSizes = ReadVerifiedSizes(variants.Where(v => v.Report is not null).Select(v => v.Report!));
         foreach (var variant in variants)
         {
-            candidates.TryAdd(variant.Object, variant.OutputBytes ?? 0);
-            if (variant.ReportSha256 is not null)
-                candidates.TryAdd(variant.ReportSha256, reportSizes.GetValueOrDefault(variant.ReportSha256));
+            candidates.TryAdd(variant.Object, variant.Bytes ?? 0);
+            if (variant.Report is not null)
+                candidates.TryAdd(variant.Report, reportSizes.GetValueOrDefault(variant.Report));
         }
         // Remaining rows keep their objects, including provenance of variants outside any set.
         using (var command = _connection.CreateCommand())
@@ -673,7 +685,7 @@ public sealed partial class FederatedLibrary
                 if (!reader.IsDBNull(2)) candidates.Remove(reader.GetString(2));
             }
         }
-        return (variants, candidates.Select(pair => (pair.Key, pair.Value)).ToList());
+        return candidates.Select(pair => (pair.Key, pair.Value)).ToList();
     }
 
     private Dictionary<string, long> ReadVerifiedSizes(IEnumerable<string> shas)
@@ -711,6 +723,16 @@ public sealed partial class FederatedLibrary
                 DELETE FROM built_dat_variants WHERE variant_key=$key;
                 """, ("$key", variant.VariantKey));
         }
+        ForgetObjects(transaction, objects);
+        if (removedPacks > 0) WriteTexturePacks(transaction, packs, null, writeActive: false);
+        transaction.Commit();
+
+        var (deletedObjects, reclaimed) = DeleteObjectFiles(objects);
+        return new TextureSetDeletionSummary(variants.Count, removedPacks, deletedObjects, reclaimed);
+    }
+
+    private static void ForgetObjects(SqliteTransaction transaction, IEnumerable<(string Sha256, long Bytes)> objects)
+    {
         foreach (var (sha, _) in objects)
         {
             ExecuteInTransaction(transaction, """
@@ -718,9 +740,11 @@ public sealed partial class FederatedLibrary
                 DELETE FROM verified_objects WHERE object_sha256=$sha;
                 """, ("$sha", sha));
         }
-        if (removedPacks > 0) WriteTexturePacks(transaction, packs, null, writeActive: false);
-        transaction.Commit();
+    }
 
+    /// <summary>Deletes the files of objects whose rows are gone.</summary>
+    private (int Deleted, long Bytes) DeleteObjectFiles(IEnumerable<(string Sha256, long Bytes)> objects)
+    {
         var deletedObjects = 0;
         long reclaimed = 0;
         foreach (var (sha, bytes) in objects)
@@ -739,6 +763,6 @@ public sealed partial class FederatedLibrary
             }
         }
         SavedVariantCompatibility.ForgetVerificationMemory(ObjectRoot);
-        return new TextureSetDeletionSummary(variants.Count, removedPacks, deletedObjects, reclaimed);
+        return (deletedObjects, reclaimed);
     }
 }

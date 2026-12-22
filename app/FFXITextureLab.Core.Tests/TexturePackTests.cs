@@ -466,6 +466,26 @@ public sealed class TexturePackTests : IDisposable
     }
 
     [Fact]
+    public async Task APackUsesTheRepairedBuildAndNotTheOlderOneBesideIt()
+    {
+        // GitHub #13. Keys are hashes, so several files make sure some older builds have the lower key.
+        var expected = new Dictionary<string, string>();
+        var olderIsLower = 0;
+        for (var file = 1; file <= 12; file++)
+        {
+            var path = $"ROM/1/{file}.DAT";
+            var source = Source(path, "region:bastok");
+            var older = await Save(source, path, BuildVariants.Standard4XSinglePass, Default, alphaRecipe: null);
+            var repaired = await Save(source, path, BuildVariants.Standard4XSinglePass, Default);
+            if (string.CompareOrdinal(older, repaired) < 0) olderIsLower++;
+            expected[path] = Object(repaired);
+        }
+        Assert.InRange(olderIsLower, 1, 12);
+        _library.RecordTexturePackForRun(BuildVariants.Standard4XSinglePass, Default, _labels);
+        Assert.Equal(expected, _library.StagingCandidates("game").ToDictionary(c => c.RelativePath, c => c.ObjectSha256));
+    }
+
+    [Fact]
     public async Task ResetClearsPackRecords()
     {
         var env = Source("ROM/1/35.DAT", "region:bastok");
@@ -498,7 +518,8 @@ public sealed class TexturePackTests : IDisposable
     }
 
     private async Task<string> Save(string source, string path, string recipe, string? modelRecipeId,
-        bool active = false, string? content = null)
+        bool active = false, string? content = null,
+        string? alphaRecipe = BuildReport.CurrentAlphaRecipe)
     {
         var entry = (++_entry).ToString();
         var outputPath = Path.Combine(_root, "output-" + entry);
@@ -508,7 +529,7 @@ public sealed class TexturePackTests : IDisposable
         File.WriteAllText(reportPath, JsonSerializer.Serialize(new BuildReport
         {
             PolicyMode = "default", PolicyProfileSha256 = SavedVariantTestEvidence.PolicyIdentity,
-            RestorationRecipe = ProcessReport.RefinedFourXRecipe, ModelRecipeId = modelRecipeId,
+            RestorationRecipe = ProcessReport.RefinedFourXRecipe, AlphaRecipe = alphaRecipe, ModelRecipeId = modelRecipeId,
             Status = "completed", Variant = recipe, Scale = BuildVariants.RequestedScale(recipe),
             SourceSha256 = source, SourceSha256AfterBuild = source, SourceHashMatches = true, SourceRelativePath = path,
             OutputDat = "Z:/gone/output.dat", OutputSha256 = output.Sha256, OutputBytes = output.ByteCount,
@@ -518,7 +539,7 @@ public sealed class TexturePackTests : IDisposable
         var report = await _library.PutObjectAsync(reportPath);
         var provenance = JsonSerializer.Serialize(new { source = "cumulative-enhance", entryId = entry,
             sourceDatSha256 = source, outputSha256 = output.Sha256, reportSha256 = report.Sha256,
-            recipeId = recipe, restorationRecipe = ProcessReport.RefinedFourXRecipe, modelRecipeId, policyMode = "default",
+            recipeId = recipe, restorationRecipe = ProcessReport.RefinedFourXRecipe, alphaRecipe, modelRecipeId, policyMode = "default",
             policyProfileSha256 = SavedVariantTestEvidence.PolicyIdentity,
             compatibilityEvidence = VariantCompatibilityEvidence.FromReport(
                 JsonSerializer.Deserialize<BuildReport>(File.ReadAllText(report.Path))!, report.Sha256) },

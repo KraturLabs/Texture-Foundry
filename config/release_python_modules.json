@@ -22,6 +22,7 @@
     "dat_reachability.py",
     "dat_writer.py",
     "download_models.py",
+    "dxt3_alpha.py",
     "eligibility.py",
     "environment_check.py",
     "extract_dat.py",

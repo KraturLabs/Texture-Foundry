@@ -3685,6 +3685,7 @@ def build_job(
         "scale": scale,
         "treatment": treatment,
         "restoration_recipe": REFINED_FOUR_X_RECIPE,
+        "alpha_recipe": pack["alpha_recipe"],
         "model_recipe_id": str(process_report.get("model_recipe_id") or DEFAULT_RECIPE_IDENTITY),
         "encoder": pack.get("encoder"),
         "policy_mode": (process_report.get("policy_routing") or {}).get("selection_policy"),
@@ -3873,6 +3874,119 @@ def build_jobs(
     if texconv_stamp != (final_stat.st_size, final_stat.st_mtime_ns):
         raise RuntimeError("DirectXTex texconv changed during the build worker lifetime")
     return [results[position] for position in range(1, total + 1)]
+
+
+def repair_job(
+    job_path: Path, *, variant: str, saved_dat: Path, saved_dat_sha256: str,
+    saved_report: Path, saved_report_sha256: str,
+) -> dict[str, object]:
+    """Bring one saved DAT up to the current transparency recipe without its images or the AI (GitHub #13).
+
+    Writes the same kind of build report as Build, so the Library registers it with the same checks."""
+    from .approved_pack import ALPHA_RECIPE, VARIANTS, repair_saved_alpha, requested_scale
+
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    workspace = Path(job["workspacePath"]).resolve()
+    source = Path(job["sourceDatPath"]).resolve()
+    source_bytes, source_hash, source_size, source_mtime_ns = _read_authoritative_source(source)
+    if source_hash != str(job["sourceSha256"]).lower():
+        raise RuntimeError("The source DAT changed after analysis; repair refused.")
+    saved_bytes = saved_dat.read_bytes()
+    report_bytes = saved_report.read_bytes()
+    if (hashlib.sha256(saved_bytes).hexdigest() != saved_dat_sha256.lower()
+            or hashlib.sha256(report_bytes).hexdigest() != saved_report_sha256.lower()):
+        raise RuntimeError("The saved DAT or its report is damaged.")
+    saved = json.loads(report_bytes)
+    if (saved.get("status") != "completed" or saved.get("variant") != variant
+            or saved.get("source_sha256") != source_hash or saved.get("output_sha256") != saved_dat_sha256.lower()
+            or saved.get("restoration_recipe") != REFINED_FOUR_X_RECIPE or saved.get("alpha_recipe") is not None):
+        raise RuntimeError("The saved DAT's report does not describe this repair.")
+
+    repaired, facts = repair_saved_alpha(source_bytes, saved_bytes)
+    relative = source.relative_to(Path(job["gameRootPath"]).resolve())
+    output_root = compact_build_output_root(workspace, variant)
+    pack_name = str(VARIANTS[variant]["pack_name"])
+    output_dat = output_root / "xipivot" / pack_name / relative
+    output_dat.parent.mkdir(parents=True, exist_ok=True)
+    output_dat.write_bytes(repaired)
+    count = int(facts["repaired_texture_count"])
+    status_summary = (
+        f"Updated the transparency of {count} texture{'s' if count != 1 else ''}; colours unchanged."
+        if count else "Transparency was already right; nothing to change."
+    )
+    report = {
+        **saved,
+        "completed_at_utc": datetime.now(timezone.utc).isoformat(),
+        "scale": requested_scale(variant),
+        "alpha_recipe": ALPHA_RECIPE,
+        "alpha_repaired_from": saved_dat_sha256.lower(),
+        "alpha_repaired_texture_count": count,
+        "source_dat": str(source),
+        "source_relative_path": str(relative),
+        "source_sha256_after_build": source_hash,
+        "source_size": source_size,
+        "source_mtime_ns": source_mtime_ns,
+        "source_hash_matches": True,
+        "pack_name": pack_name,
+        "pack_root": str((output_root / "xipivot" / pack_name).resolve()),
+        "output_dat": str(output_dat.resolve()),
+        "output_bytes": len(repaired),
+        "output_sha256": facts["sha256"],
+        "validation_passed": True,
+        "validation": {
+            "untouched_blocks_byte_exact": True,
+            "gate_zero_b_passed": True,
+            "alpha_exact_after_quantization": True,
+            "all_replacements_single_mip": True,
+            "decoded_replacement_count": int(facts["replaced_texture_count"]),
+            "post_write_texture_count": int(facts["decoded_texture_count"]),
+        },
+        "full_report": None,
+        "status_summary": status_summary,
+    }
+    _write_report(workspace / "artifacts" / "build" / "build-report.json", report)
+    return report
+
+
+def repair_jobs(rows: list[dict[str, object]], *, variant: str, max_workers: int | None = None) -> list[dict[str, object]]:
+    """Repair saved DATs side by side. A DAT that can't be repaired is only reported: it is enhanced as usual."""
+    total = len(rows)
+
+    def repair_one(row: dict[str, object]) -> dict[str, object]:
+        job_path = Path(str(row["job"])).resolve()
+        result: dict[str, object] = {
+            "job_path": str(job_path), "status": "failed", "report_path": None, "pack_root": None,
+            "variant": variant, "status_summary": None, "error": None,
+        }
+        try:
+            report = repair_job(
+                job_path, variant=variant,
+                saved_dat=Path(str(row["savedDat"])), saved_dat_sha256=str(row["savedDatSha256"]),
+                saved_report=Path(str(row["savedReport"])), saved_report_sha256=str(row["savedReportSha256"]),
+            )
+        except Exception as error:
+            _raise_if_disk_full(error)
+            return {**result, "error": str(error)}
+        return {
+            **result, "status": "completed", "pack_root": report["pack_root"],
+            "report_path": str((job_path.parent / "artifacts" / "build" / "build-report.json").resolve()),
+            "status_summary": report["status_summary"],
+        }
+
+    results: dict[int, dict[str, object]] = {}
+    with ThreadPoolExecutor(max_workers=min(max_workers or _default_build_workers(), max(1, total))) as executor:
+        futures = {executor.submit(repair_one, row): position for position, row in enumerate(rows)}
+        for future in as_completed(futures):
+            result = results[futures[future]] = future.result()
+            _event(
+                str(result["status_summary"] or f"Transparency not updated: {result['error']}"),
+                kind="batch-progress",
+                phase="dat-complete" if result["status"] == "completed" else "dat-failed",
+                current=len(results),
+                total=total,
+                source_path=Path(str(result["job_path"])).parent.name,
+            )
+    return [results[position] for position in range(total)]
 
 
 def seed_cleaner_cache(
@@ -4109,6 +4223,12 @@ def main() -> None:
         default=Path(__file__).resolve().parents[2] / "tools" / "texconv.exe",
     )
     build_many_parser.add_argument("--direct-build", action="store_true")
+    repair_parser = subparsers.add_parser(
+        "repair-alpha-many", help="Update the transparency of DATs saved with an older recipe, without the AI"
+    )
+    repair_parser.add_argument("--repairs", required=True, type=Path)
+    repair_parser.add_argument("--result", required=True, type=Path)
+    repair_parser.add_argument("--variant", required=True)
     seed_parser = subparsers.add_parser(
         "seed-cleaner-cache",
         help="Import previously verified cleaner PNGs into the content cache",
@@ -4135,6 +4255,9 @@ def main() -> None:
     normal_maps_status_parser = subparsers.add_parser("normal-maps-status", help="Describe the normal-map store")
     normal_maps_status_parser.add_argument("--job", required=True, type=Path, help="The same job file normal-maps takes")
     normal_maps_status_parser.add_argument("--result", required=True, type=Path)
+    normal_maps_carry_parser = subparsers.add_parser(
+        "normal-maps-carry", help="Keep the maps of older builds that are about to be deleted, for the new builds")
+    normal_maps_carry_parser.add_argument("--job", required=True, type=Path)
     subparsers.add_parser("normal-maps-download", help="Download the pinned normal-map model")
     capacity_parser = subparsers.add_parser(
         "gpu-capacity",
@@ -4318,6 +4441,21 @@ def main() -> None:
                 f"{sum(row['status'] != 'completed' for row in results)} failed.",
                 kind="result",
             )
+        elif args.command == "repair-alpha-many":
+            results = repair_jobs(json.loads(args.repairs.read_text(encoding="utf-8")), variant=args.variant)
+            _write_report(
+                args.result,
+                {
+                    "schema_version": 1,
+                    "completed_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "results": results,
+                },
+            )
+            _event(
+                f"Transparency updated in {sum(row['status'] == 'completed' for row in results)} of "
+                f"{len(results)} saved DATs.",
+                kind="result",
+            )
         elif args.command == "seed-cleaner-cache":
             result = seed_cleaner_cache(
                 args.extracted,
@@ -4356,6 +4494,13 @@ def main() -> None:
 
             job = json.loads(args.job.read_text(encoding="utf-8"))
             _write_report(args.result, status(Path(job["outputRoot"]), list(job["sources"])))
+        elif args.command == "normal-maps-carry":
+            from .normal_maps import carry_over_maps
+
+            job = json.loads(args.job.read_text(encoding="utf-8"))
+            result = carry_over_maps(list(job["builds"]), Path(job["outputRoot"]), event=_event,
+                                     texconv=Path(__file__).resolve().parents[2] / "tools" / "texconv.exe")
+            _event("", kind="result", **result)
         elif args.command == "normal-maps-download":
             from .download_models import download_normal_map_model
 
