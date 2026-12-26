@@ -118,45 +118,15 @@ namespace FFXITextureLab.Core
                 throw new IOException("Reparse points are not allowed in the packaged environment: " + path);
         }
 
-        private static bool Trusted(string sid)
-        {
-            return sid == "S-1-5-18" || sid == "S-1-5-32-544" ||
-                sid == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-        }
-
-        public static bool UnsafeAncestorRule(FileSystemAccessRule rule)
-        {
-            if ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 || rule.AccessControlType != AccessControlType.Allow) return false;
-            string sid = rule.IdentityReference.Value;
-            // App-sandbox package (S-1-15-2) and capability (S-1-15-3) SIDs only narrow a sandboxed
-            // process: Windows also requires its user/group SIDs to grant the access.
-            if (Trusted(sid) || sid.StartsWith("S-1-15-2-", StringComparison.Ordinal) || sid.StartsWith("S-1-15-3-", StringComparison.Ordinal)) return false;
-            const FileSystemRights unsafeRights = FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Delete | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
-            return (rule.FileSystemRights & unsafeRights) != 0;
-        }
-
-        private static void ValidateParents(string root)
-        {
-            for (DirectoryInfo parent = Directory.GetParent(root); parent != null; parent = parent.Parent)
-            {
-                Plain(parent.FullName);
-                DirectorySecurity acl = Security(parent.FullName);
-                if (!Trusted(acl.GetOwner(typeof(SecurityIdentifier)).Value))
-                    throw new IOException("Untrusted Public-folder ancestor owner: " + parent.FullName);
-                foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-                    if (UnsafeAncestorRule(rule))
-                        throw new IOException("Unsafe Public-folder ancestor permissions: " + parent.FullName + " (" + rule.IdentityReference.Value + ")");
-            }
-        }
-
         public void Validate()
         {
             ValidateOwned(Root, record);
         }
 
+        // Only our own folder is checked. The permissions on C:\, Users and Public are the PC's business: refusing
+        // unusual ones only stopped people from installing (#14), and a swapped folder fails the checks here anyway.
         private static void ValidateOwned(string root, string record)
         {
-            ValidateParents(root);
             Plain(root);
             DirectorySecurity acl = Security(root);
             string sid = WindowsIdentity.GetCurrent().User.Value;
@@ -178,7 +148,6 @@ namespace FFXITextureLab.Core
 
         public void BeginSetup()
         {
-            ValidateParents(Root);
             DirectorySecurity acl = new DirectorySecurity();
             SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
             acl.SetOwner(user);

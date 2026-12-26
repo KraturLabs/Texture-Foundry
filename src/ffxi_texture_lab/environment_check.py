@@ -57,7 +57,7 @@ def _required_packages(project_root: Path) -> dict[str, str]:
     engine = installed_engine()
     required["torch"] = EXPECTED_TORCH[engine]
     required["torchvision"] = EXPECTED_TORCHVISION[engine]
-    required["ffxi-texture-lab"] = "1.1.8"
+    required["ffxi-texture-lab"] = "1.1.9"
     return required
 
 
