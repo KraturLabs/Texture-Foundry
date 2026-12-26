@@ -43,11 +43,17 @@
                 </CheckBox>
                 <TextBlock Text="Extra texture packs or custom maps" Foreground="{StaticResource InkBrush}" FontSize="12"
                            FontWeight="SemiBold" Margin="0,14,0,0"/>
-                <TextBlock Text="Add a folder of DAT files to generate maps, or a folder of your own maps to use instead of generated ones. Custom maps do not require DAT files. Keep the original ROM folder structure and map filenames. If two folders supply the same map, the first folder wins. After editing your maps, add the same folder again to import the changes."
+                <TextBlock Text="Add a folder of DAT files to generate maps, or a folder of your own maps to use instead of generated ones. Custom maps do not require DAT files. Keep the original ROM folder structure and map filenames. If two folders supply the same map, the first folder wins."
                            Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 <StackPanel x:Name="FoldersPanel" Margin="0,4,0,0"/>
-                <Button Content="Add folder…" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
-                        Margin="0,6,0,0" Click="AddFolderButton_Click"/>
+                <WrapPanel Margin="0,6,0,0">
+                    <Button Content="Add folder…" Style="{StaticResource SecondaryButton}" Click="AddFolderButton_Click"/>
+                    <Button x:Name="ImportAgainButton" Content="Import again" Style="{StaticResource SecondaryButton}"
+                            Margin="8,0,0,0" ToolTip="Imports your custom maps again without using AI."
+                            Click="ImportAgainButton_Click"/>
+                </WrapPanel>
+                <TextBlock Text="Click Import again after you edit a map or change a texture's color in its DAT file."
+                           Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
                 <CheckBox x:Name="ColorsCheckBox" Margin="0,12,0,0" Checked="ColorsOption_Changed"
                           Unchecked="ColorsOption_Changed">
                     <TextBlock Text="Save color reference images beside the maps (for making custom maps; uses extra disk space)"

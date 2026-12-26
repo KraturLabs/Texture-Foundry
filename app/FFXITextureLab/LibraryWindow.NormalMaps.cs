@@ -164,7 +164,7 @@ public partial class LibraryWindow
     /// <summary>Starts a run: with Make normal maps on, the AI makes the missing maps; with it off, a run still
     /// takes in players' own maps and colour pictures when there are any (the job decides, off the UI thread).
     /// While Enhance runs it only notes the request.</summary>
-    internal void StartNormalMaps(bool remakeOlder = false)
+    internal void StartNormalMaps(bool remakeOlder = false, bool importOnly = false)
     {
         if (_isClosing || _normalMapCancellation is not null)
         {
@@ -180,7 +180,7 @@ public partial class LibraryWindow
         _normalMapCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _normalMapRunRemakes = remakeOlder;
         NormalMapOutcome = null;
-        _normalMapRun = MakeNormalMapsAsync(_normalMapCancellation, remakeOlder);
+        _normalMapRun = MakeNormalMapsAsync(_normalMapCancellation, remakeOlder, importOnly);
         RefreshKeepAwake();
     }
 
@@ -213,6 +213,19 @@ public partial class LibraryWindow
         return stopped;
     }
 
+    /// <summary>Takes in the player's maps again, without the AI. A run this stops goes on afterwards; its first step
+    /// is the same import. Returns what the import said, or null when there was nothing to import.</summary>
+    internal async Task<string?> ImportMapsAgainAsync()
+    {
+        var resume = await StopNormalMapsAsync();
+        if (EnhancementRunning || _isClosing) return null;   // (Enhance began meanwhile: its own run imports them)
+        StartNormalMaps(importOnly: true);
+        await _normalMapRun;
+        var outcome = NormalMapOutcome;
+        if (resume) StartNormalMaps();
+        return outcome;
+    }
+
     /// <summary>Starts over with the settings as they are now.</summary>
     internal async Task RestartNormalMapsAsync(bool remakeOlder = false)
     {
@@ -224,12 +237,12 @@ public partial class LibraryWindow
 
     internal PythonWorker NormalMapWorker => _pythonWorker;
 
-    private async Task MakeNormalMapsAsync(CancellationTokenSource cancellation, bool remakeOlder)
+    private async Task MakeNormalMapsAsync(CancellationTokenSource cancellation, bool remakeOlder, bool importOnly)
     {
         var completed = false;
         try
         {
-            var job = await NormalMapJobAsync(cancellation.Token, remakeOlder: remakeOlder);
+            var job = await NormalMapJobAsync(cancellation.Token, remakeOlder: remakeOlder, importOnly: importOnly);
             var packMissing = job.Xiris && File.Exists(Path.Combine(job.StoreRoot, "maps.jsonl")) &&
                 !File.Exists(Path.Combine(_library.NormalMapXirisPack, "index.bin"));
             var imported = _library.HasImportedMaps;   // (cleared by a run when their folder was taken off the list)
@@ -305,7 +318,7 @@ public partial class LibraryWindow
 
     /// <summary>What a run works on: every source, with the XIris pack kept whenever an XIris install uses it.</summary>
     internal async Task<NormalMapJob> NormalMapJobAsync(CancellationToken cancellationToken, bool remakeOlder = false,
-        bool prune = false)
+        bool prune = false, bool importOnly = false)
     {
         var libraryRoot = _library.Root;
         return await Task.Run(() =>
@@ -313,7 +326,7 @@ public partial class LibraryWindow
             using var library = OpenLibrary(libraryRoot);
             var xiris = library.XirisInstalls().Any(install =>
                 install.State is XirisLinkState.Ours or XirisLinkState.ThroughOther);
-            var generate = library.NormalMapsEnabled;
+            var generate = library.NormalMapsEnabled && !importOnly;
             var sets = library.NormalMapSets();
             // Without the AI, sets matter only when they hold pictures, or to clear copies of maps since taken away.
             if (!generate && !prune && !sets.Any(FederatedLibrary.HasMapPictures) &&

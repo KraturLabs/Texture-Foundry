@@ -217,8 +217,8 @@ textures in the game's DAT files. Texture Foundry does not currently import repl
 5. Wait for the import to finish; the Settings window shows the result. If XIris is connected,
    restart FFXI.
 
-**After editing a map again**, click **Add folder…** and select the same folder once more. Saving the
-file or restarting Texture Foundry does not import the changes.
+**After editing a map again**, click **Import again** in the same Settings window, then restart FFXI.
+Saving the file or restarting Texture Foundry does not import the changes.
 
 For example, a custom normal map for a texture in ROM/1/31.DAT would look like this:
 
@@ -245,6 +245,25 @@ generated ones.
 
 If a map is skipped, the Settings window says so and shows where to find the report with the reason
 (`work\storage\normal-maps\imports-report.txt`).
+
+#### Use your maps with your own base color
+
+If you change a texture's base color in a DAT file, using a tool such as TexHammer, XIris sees it as
+a new texture. Import your maps again so they match it:
+
+1. Edit a copy of the DAT file. Do not edit files inside Texture Foundry's own pack; they can be
+   linked to its saved textures.
+2. Save the texture as DXT1 or DXT3. Maps do not work on textures in other formats.
+3. Put the edited DAT in its own XIPivot pack, with priority over the Texture Foundry pack.
+4. In **Settings…**, make sure **Other active XIPivot texture packs** is ticked, then click
+   **Import again**. The result lists each pack whose texture received your maps; yours should be there.
+5. Restart FFXI.
+
+If your launcher isn't connected to Texture Foundry, add the folder with the edited DAT under
+**Extra texture packs or custom maps** instead.
+
+If the maps still don't show, turn on **Material Map Coverage** in XIris with **Reflection Strength**
+at 0. Green textures have maps and red ones don't.
 
 #### Supported map files
 

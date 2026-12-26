@@ -91,6 +91,7 @@ PACKED_LETTERS = {"ao": "occlusion", "a": "occlusion", "o": "occlusion", "r": "r
                   "g": "smoothness", "m": "metallic", "e": "emissive", "x": None}
 IMPORT_EXTENSIONS = {".png", ".tga", ".tif", ".tiff"}
 NO_MATCH = "Skipped: No matching texture in your texture sources"
+WRONG_FORMAT = "Skipped: Maps only work on textures saved as DXT1 or DXT3"
 ROM_FOLDER = re.compile(r"ROM\d*", re.IGNORECASE)
 MAX_IMPORT_SIDE = 16384   # a shared set is untrusted: nothing bigger is read
 VIEW_TYPES = ("normal", "height", "roughness", "metallic", "occlusion", "emissive", "color")
@@ -846,13 +847,16 @@ def make_normal_maps(
             counts["links"] = sync_views(store, sources, views_root)
 
     custom = bool(entries or notes or store.imports)
+    used_in: list[str] = []
     if entries or store.imports:
         event("Importing custom maps…", phase="normal-maps")
         _read_dats(store, sources, {entry["dat"] for entry in entries})
         chosen, sizes, lines = match_imports(entries, store, sources)
+        lines += wrong_formats(entries, store, sources)
         counts["your_maps"], refused = apply_imports(store, chosen, sizes, _kept_imports(store, entries, missing))
         notes = list(dict.fromkeys(notes + lines + refused))
         counts["unmatched"] = sum(line.startswith(NO_MATCH) for line in lines)
+        used_in = _used_in(entries, store, sources)
         if generate:
             try:
                 publish()
@@ -986,6 +990,13 @@ def make_normal_maps(
     if not generate and custom:   # (nothing was to be made, so "0 made" would only puzzle people)
         summary = f"Custom maps used on {used}"
     summary += "."
+    if counts.get("your_maps") and used_in:   # (which pack's version got them: an edited DAT is a texture of its own)
+        more = len(used_in) - 4
+        summary += f" Matched: {'; '.join(used_in[:4])}{f'; and {more:,} more' if more > 0 else ''}."
+    wrong = sum(line.startswith(WRONG_FORMAT) for line in notes)
+    if wrong:
+        summary += (f" {wrong:,} custom {'map was' if wrong == 1 else 'maps were'} not used because the edited texture "
+                    "isn't saved as DXT1 or DXT3.")
     if notes:
         summary += (f" Some custom maps were not used or updated. See the report for details ({len(notes):,} "
                     f"{'entry' if len(notes) == 1 else 'entries'}): {report}")
@@ -1140,6 +1151,59 @@ def match_imports(entries: list[dict], store: Store, sources: list[dict]
                 if won is None or rank < won[0]:
                     chosen[(key, stored)] = (rank, mine)
     return {slot: mine for slot, (_, mine) in chosen.items()}, sizes, list(dict.fromkeys(lines))
+
+
+def _used_in(entries: list[dict], store: Store, sources: list[dict]) -> list[str]:
+    """Where the player's maps are in use, as "texture (DAT) in pack"."""
+    wanted, keys, found = {(entry["dat"], entry["label"].lower()) for entry in entries}, {key for key, _ in store.imports}, []
+    for source in sources:
+        dat = _dat_path(source)
+        if not any(dat == name for name, _ in wanted):
+            continue
+        try:
+            row = store.dats.get(source_identity(source))
+        except OSError:
+            continue
+        pack = str(source.get("view") or "").replace("\\", "/").rsplit("/", 1)[-1]
+        found += [f"{_view_label(name)} ({dat.upper()})" + (f" in {pack}" if pack else "")
+                  for _, name, key, *_ in (row or {}).get("textures", [])
+                  if key in keys and (dat, _view_label(name).lower()) in wanted]
+    return list(dict.fromkeys(found))
+
+
+def wrong_formats(entries: list[dict], store: Store, sources: list[dict]) -> list[str]:
+    """A line for each map whose texture is in a DAT but saved in a format that can't have maps, such as an edited
+    texture saved with a palette. Said even when another pack's version of the texture took the map: that success
+    would hide why the edited one has none. The game's own textures are left out then, as a pack replaces them."""
+    wanted: dict[str, dict[str, list[dict]]] = {}
+    for entry in entries:
+        wanted.setdefault(entry["dat"], {}).setdefault(entry["label"].lower(), []).append(entry)
+    usable: dict[int, set[str]] = {}
+    for index, source in enumerate(sources):
+        if _dat_path(source) in wanted:
+            with contextlib.suppress(OSError):
+                row = store.dats.get(source_identity(source))
+                usable[index] = {_view_label(name).lower() for _, name, *_ in (row or {}).get("textures", [])}
+    lines = []
+    for index, labels in usable.items():
+        source, dat = sources[index], _dat_path(sources[index])
+        original = str(source.get("view") or "").endswith("/Original")
+        missing = {label for label in wanted[dat].keys() - labels
+                   if not (original and any(label in other for at, other in usable.items()
+                                            if at != index and _dat_path(sources[at]) == dat))}
+        if not missing:
+            continue
+        try:
+            blocks = scan_texture_blocks(Path(source["path"]).read_bytes())
+        except (OSError, ValueError):
+            continue
+        for block in blocks:
+            label = _view_label(block.texture_name).lower()
+            if label in missing and block.texture_format not in ("DXT1", "DXT3"):
+                missing.discard(label)
+                lines += [f"{WRONG_FORMAT}, and {_view_label(block.texture_name)} in {source['path']} is not: "
+                          f"{entry['path']}" for entry in wanted[dat][label]]
+    return lines
 
 
 def _read_picture(path: Path) -> np.ndarray:

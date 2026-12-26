@@ -498,7 +498,7 @@ def test_without_the_ai_a_run_takes_in_players_maps_and_colour_pictures(tmp_path
                               generate=False, colors=True, event=lambda message, **details: said.append(message))
     wall, wide = dxt_key(8, 8, False, TWO_COLOUR_8X8), dxt_key(16, 8, False, WIDE_16X8)
     assert result["your_maps"] == 1 and result["made"] == 0 and not list((root / "normals").iterdir())
-    assert said[-1] == "Custom maps used on 1 texture."
+    assert said[-1] == "Custom maps used on 1 texture. Matched: wall (ROM/1/35.DAT) in Pack."
     assert np.asarray(Image.open(root / "imports" / "normal" / f"{wall}.png"))[..., 2].min() == 255   # flat height
     assert Image.open(root / "colors" / f"{wide}.png").size == (16, 8)
     folder = views / "FFXI" / "Pack" / "ROM" / "1" / "35"
@@ -937,3 +937,44 @@ def test_an_invalid_cuda_depth_runs_again_at_full_precision_or_is_refused() -> N
     assert rescued.vae.weight.dtype == torch.float16
     with pytest.raises(RuntimeError, match="invalid result"):
         depth(True)(np.full((384, 384, 3), 255, np.uint8))
+
+
+def test_maps_follow_a_texture_whose_colour_was_edited_in_another_pack(tmp_path: Path) -> None:
+    def pack(name: str, view: str, *blocks: bytes) -> dict:
+        path = tmp_path / name / "ROM" / "1" / "35.DAT"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return {**_dat(path, *blocks), "view": view}
+
+    original = pack("game", "FFXI/Original", _a1_block("model   wall", 8, 8, TWO_COLOUR_8X8))
+    recoloured = TWO_COLOUR_8X8[8:] + TWO_COLOUR_8X8[:8]
+    edited = pack("mine", "FFXI/My Pack", _a1_block("model   wall", 8, 8, recoloured))
+    _picture(tmp_path / "set" / "ROM" / "1" / "35" / "000 wall normal.png", (128, 128, 255), mode="RGB")
+    root, sets, said = tmp_path / "store", [str(tmp_path / "set")], []
+
+    def run(*sources: dict) -> dict:
+        return make_normal_maps(list(sources), root, sets=sets, generate=False,
+                                event=lambda message, **details: said.append(message))
+
+    run(original)
+    new = dxt_key(8, 8, False, recoloured)
+    assert (new, "normal") not in Store(root).imports
+    run(edited, original)
+    assert (new, "normal") in Store(root).imports
+    assert "wall (ROM/1/35.DAT) in My Pack; wall (ROM/1/35.DAT) in Original." in said[-1]
+
+    # Saved with a palette, the edited texture can't have maps: said even though the game's own texture took them.
+    data = bytearray(_a1_block("model   wall", 8, 8, bytes(1200)))
+    data[16] = 0x91
+    struct.pack_into("<I", data, 16 + 53, 32)   # (256 colours of 32 bits)
+    Path(edited["path"]).write_bytes(data)
+    result = run(edited, original)
+    report = (root / "imports-report.txt").read_text(encoding="utf-8")
+    assert result["your_maps"] == 1 and "Maps only work on textures saved as DXT1 or DXT3, and wall in" in report
+    assert "in My Pack" not in said[-1]
+    assert "1 custom map was not used because the edited texture isn't saved as DXT1 or DXT3." in said[-1]
+
+    # The other way round nothing is wrong: a pack replaces the game's own palette texture.
+    Path(original["path"]).write_bytes(data)
+    Path(edited["path"]).write_bytes(_a1_block("model   wall", 8, 8, recoloured))
+    run(edited, original)
+    assert not (root / "imports-report.txt").exists()

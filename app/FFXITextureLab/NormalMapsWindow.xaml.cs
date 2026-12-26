@@ -231,6 +231,39 @@ public partial class NormalMapsWindow : Window
         _ = RefreshAsync();
     }
 
+    private async void ImportAgainButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_owner.EnhancementRunning)
+        {
+            _owner.StartNormalMaps();   // (noted, and run when Enhance ends)
+            ActionText.Text = "Your custom maps will be imported when Enhance ends.";
+            return;
+        }
+        ImportAgainButton.IsEnabled = false;
+        ActionText.Text = "Importing your custom maps…";
+        try
+        {
+            var outcome = await _owner.ImportMapsAgainAsync();
+            if (!IsVisible) return;
+            ActionText.Text = outcome is null
+                ? "No custom maps found. Add the folder that contains your maps first."
+                : outcome.StartsWith("Custom maps used on", StringComparison.Ordinal) &&
+                  !outcome.Contains("imports-report.txt", StringComparison.Ordinal) && Library.XirisInstalls().Any(install =>
+                      install.State is XirisLinkState.Ours or XirisLinkState.ThroughOther)
+                ? $"{outcome} Restart FFXI to see the changes in XIris."
+                : outcome;
+            await RefreshStorageAsync();
+        }
+        catch (Exception error)
+        {
+            ActionText.Text = $"Your custom maps could not be imported. {LibraryDatabaseErrors.FriendlyMessage(error)}";
+        }
+        finally
+        {
+            ImportAgainButton.IsEnabled = true;
+        }
+    }
+
     private void RemoveFolder(string folder)
     {
         if (!TrySave(() => Library.NormalMapFolders = Library.NormalMapFolders
